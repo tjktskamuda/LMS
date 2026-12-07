@@ -64,6 +64,12 @@ http.createServer(async (req, res) => {
       if (req.url === '/__test/authfail') gotrue.S.failNext = Number(b.n || 0);
       if (req.url === '/__test/sheets') { drive.S.sheets = b.tabs || null; }
       if (req.url === '/__test/unpair') { drive.S.secret = ''; }
+      if (req.url === '/__test/selftest') {   // uji langsung (live-selftest.js) dijalankan terhadap server lokal ini
+        const src = await readFile(join(here, 'live-selftest.js'), 'utf8');
+        const { liveSelftest } = new Function(src + '\nreturn { liveSelftest, purgeTestData };')();
+        const out = await liveSelftest(sql, env, lms, env.LMS_FUNCTION_URL);
+        res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify(out));
+      }
       if (req.url === '/__test/sql') { const r = await sql.unsafe(b.q, b.p || []); res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify(r)); }
       res.writeHead(200, { 'content-type': 'application/json', 'Access-Control-Allow-Origin': '*' });
       return res.end(JSON.stringify({ ok: true, offset, bridge: BRIDGE, authUsers: gotrue.S.users.size, grants: gotrue.S.grantCount, drive: { secret: !!drive.S.secret, files: [...drive.S.files.entries()] }, authCalls: gotrue.S.calls.slice(-50) }));

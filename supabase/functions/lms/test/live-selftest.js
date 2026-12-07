@@ -193,6 +193,22 @@ async function liveSelftest(sql, env, lms, fnUrl) {
     await ok('dashboard', {}, S.tok.s4);
   });
 
+  await step('ujian "siswa hanya melihat nilai": siswa hanya menerima nilai (tanpa soal/jawaban/kunci), guru lengkap', async () => {
+    const e = await ok('saveModule', { type: 'quiz', course_id: S.course, section_id: S.secs[1].id, title: 'Ujian Nilai Saja', config: { time_limit: 60, attempts: 0, exam: true, review: true, grade_only: true }, max_grade: 100 }, S.tok.guru);
+    await ok('importQuestions', { module_id: e.id, questions: QS }, S.tok.guru);
+    yes((await ok('module', { id: e.id }, S.tok.s5)).exam.gradeOnly === true, 'info ujian');
+    const st = await ok('startAttempt', { id: e.id, session: 'g' }, S.tok.s5);
+    await ok('finishAttempt', { id: st.attempt.id, session: 'g', answers: right(st) }, S.tok.s5);
+    const rv = await ok('review', { id: st.attempt.id }, S.tok.s5);
+    eq(rv.attempt.grade, 100, 'nilai');
+    yes(rv.gradeOnly === true && rv.showAnswers === false && rv.items.length === 0, 'siswa: hanya nilai');
+    const txt = JSON.stringify(rv);
+    ['Dua tambah dua', 'Pilih genap', 'Bumi bulat', 'Jakarta', '"correct"', '"response"'].forEach((w) => yes(txt.indexOf(w) < 0, 'bocor: ' + w));
+    const tv = await ok('review', { id: st.attempt.id }, S.tok.guru);
+    yes(tv.gradeOnly === true && tv.showAnswers === true && tv.items.length === QS.length, 'guru: lengkap');
+    await ok('dashboard', {}, S.tok.s5);
+  });
+
   await step('beban: 40 simpan jawaban serentak (6 siswa) + 6 mulai serentak — tanpa galat & tanpa percobaan ganda', async () => {
     const atts = {};
     const starts = await Promise.all([1, 2, 3, 4, 5, 6].map((i) => call('startAttempt', { id: S.quiz, session: 'L' + i }, S.tok['s' + i])));

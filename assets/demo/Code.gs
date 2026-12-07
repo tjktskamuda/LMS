@@ -1,3 +1,8 @@
+/* ============================================================================
+ *  CATATAN v3: berkas ini HANYA mesin demo (demo.html menjalankannya di browser).
+ *  Backend LMS sekarang ada di Supabase (supabase/functions/lms). Untuk Apps Script,
+ *  gunakan backend/Drive.gs (jembatan Google Drive), bukan berkas ini.
+ * ============================================================================ */
 /**
  * ============================================================================
  *  LMS SEKOLAH — Backend API (Google Apps Script)  ·  versi 2.0.1

@@ -1,14 +1,16 @@
 /* ==========================================================================
-   LMS SEKOLAH — Aplikasi frontend (SPA) · versi 2.0.0
-   Di-hosting di GitHub Pages, berkomunikasi dengan backend Google Apps Script
-   (assets/js/config.js → API_URL) melalui fetch() JSON. Database: Google Sheets.
+   LMS SEKOLAH — Aplikasi frontend (SPA) · versi 3.0.0
+   Di-hosting di GitHub Pages, berkomunikasi dengan backend Supabase Edge Function "lms"
+   (assets/js/config.js → API_URL) melalui fetch() JSON. Database: Supabase PostgreSQL,
+   login: Supabase Auth, berkas: Google Drive (lewat jembatan Apps Script).
+   Masih kompatibel dengan backend Apps Script lama (v2.6) dan backend demo di browser.
    ========================================================================== */
 (function () {
 'use strict';
 window.__LMS_LOADED = true;
-const APP_VERSION = '2.7.0';
+const APP_VERSION = '3.0.0';
 const MIN_API = '2.6.0';
-const TAB_ID = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);   // identitas tab ini (mode ujian: satu perangkat/tab)   // versi Code.gs yang dibutuhkan semua fitur tampilan ini
+const TAB_ID = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);   // identitas tab ini (mode ujian: satu perangkat/tab)
 const markReady = () => { window.__LMS_READY = true; };
 
 /* ---------------------------------------------------------------- state */
@@ -19,7 +21,7 @@ const LSP = DEMO ? 'lmsdemo_' : 'lms_';
 const BOOT = (function () { try { return JSON.parse(localStorage.getItem(LSP + 'settings') || '{}') || {}; } catch (e) { return {}; } })();
 const HOST_THEME = document.documentElement.getAttribute('data-theme');
 const S = {
-  apiUrl: '', token: null, user: null, settings: Object.assign({ site_name: 'LMS Sekolah', school_name: '' }, BOOT),
+  apiUrl: '', token: null, refresh: null, tokenExp: 0, user: null, settings: Object.assign({ site_name: 'LMS Sekolah', school_name: '' }, BOOT),
   courses: [], categories: [], cache: new Map(), seq: 0, path: '', onLeave: null, keepScroll: false,
   editMode: false, course: null, mod: null, modSub: '', notifs: [], overlays: [], menu: null, tl: 'all',
   cal: null, calEvents: [], att: null, subFilter: 'all', adminSel: new Set()
@@ -257,16 +259,21 @@ function sanitize(html) {
 }
 
 /* ---------------------------------------------------------------- server calls */
-/* Alamat backend: assets/js/config.js (API_URL) → bila kosong, URL yang disimpan di browser ini. */
-const API_RE = /^https:\/\/script\.google\.com\/(?:a\/macros\/[^/]+|macros)\/s\/[\w-]{20,}\/(?:exec|dev)$/;
+/* Alamat backend: assets/js/config.js (API_URL) → bila kosong, URL yang disimpan di browser ini.
+   Tautan ?api=<URL> memakai server lain di browser ini saja (mis. mencoba server Supabase sebelum pindah);
+   ?api=default kembali ke server bawaan. */
+const API_RE = /^(?:https:\/\/script\.google\.com\/(?:a\/macros\/[^/]+|macros)\/s\/[\w-]{20,}\/(?:exec|dev)|https:\/\/[a-z0-9-]+\.supabase\.co\/functions\/v1\/[\w-]+)$/;
 function cleanApiUrl(u) { return String(u || '').trim().replace(/[?#].*$/, '').replace(/\/+$/, ''); }
+function apiOverride() { return cleanApiUrl(LS.get('api_override', '')); }
 function resolveApi() {
   try {
     const q = new URLSearchParams(location.search).get('api');
-    if (q && API_RE.test(cleanApiUrl(q))) LS.set('api_url', cleanApiUrl(q));
+    if (q === 'default' || q === 'reset') LS.del('api_override');
+    else if (q && API_RE.test(cleanApiUrl(q))) { if (cleanApiUrl(CFG.API_URL)) LS.set('api_override', cleanApiUrl(q)); else LS.set('api_url', cleanApiUrl(q)); }
   } catch (e) { /* abaikan */ }
-  return cleanApiUrl(CFG.API_URL) || cleanApiUrl(LS.get('api_url', ''));
+  return apiOverride() || cleanApiUrl(CFG.API_URL) || cleanApiUrl(LS.get('api_url', ''));
 }
+function isSupabaseApi(u) { return /\.supabase\.co\/functions\//.test(String(u || '')) || (S.settings && S.settings.backend === 'supabase'); }
 function postJSON(url, body, ms) {
   const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
   const timer = ctrl ? setTimeout(() => ctrl.abort(), ms || 60000) : 0;
@@ -277,7 +284,7 @@ function postJSON(url, body, ms) {
   }).then(r => r.text(), e => {
     const err = new Error(e && e.name === 'AbortError'
       ? 'Server terlalu lama merespons. Periksa koneksi lalu coba lagi.'
-      : 'Tidak dapat terhubung ke server. Periksa koneksi internet; jika tetap gagal, pastikan deployment Apps Script diatur “Siapa saja”.');
+      : 'Tidak dapat terhubung ke server. Periksa koneksi internet lalu coba lagi.');
     err.net = true;
     throw err;
   }).then(t => {
@@ -285,7 +292,7 @@ function postJSON(url, body, ms) {
     try { r = JSON.parse(t); }
     catch (e) {
       throw new Error(/<html|<!doctype/i.test(String(t))
-        ? 'Server membalas halaman web, bukan data. Pastikan URL Apps Script berakhiran /exec dan aksesnya “Siapa saja”.'
+        ? 'Server membalas halaman web, bukan data. Periksa URL server di config.js (Supabase: …/functions/v1/lms; Apps Script: berakhiran /exec dengan akses “Siapa saja”).'
         : 'Respons server tidak valid.');
     }
     if (r && r.ok) return r.data;
@@ -296,9 +303,35 @@ function postJSON(url, body, ms) {
     throw err;
   }).finally(() => clearTimeout(timer));
 }
-function call(action, payload, ms) {
-  if (!S.apiUrl) return Promise.reject(new Error('Server belum dihubungkan. Buka halaman Pasang untuk mengisi URL Apps Script.'));
-  return postJSON(S.apiUrl, { action, token: S.token, payload: payload || {} }, ms);
+/* ---- sesi login: token akses (Supabase Auth, ±1 jam) diperbarui otomatis dengan refresh token ---- */
+function saveSession(r) {
+  S.token = r.token || null; S.refresh = r.refresh_token || null; S.tokenExp = Number(r.expires_at) || 0;
+  LS.set('token', S.token); LS.set('refresh', S.refresh); LS.set('token_exp', S.tokenExp);
+}
+function clearSession() { S.token = null; S.refresh = null; S.tokenExp = 0; LS.del('token'); LS.del('refresh'); LS.del('token_exp'); LS.del('boot'); }
+let refreshing = null;
+function refreshToken() {
+  if (!S.refresh) return Promise.resolve(false);
+  if (refreshing) return refreshing;
+  const rt = S.refresh;
+  refreshing = postJSON(S.apiUrl, { action: 'refresh', payload: { refresh_token: rt } }, 20000)
+    .then(r => { if (S.refresh === rt) saveSession(r); return true; },
+      e => { if (e.auth && S.refresh === rt) { S.refresh = null; LS.del('refresh'); } if (e.auth) return false; throw e; })
+    .finally(() => { refreshing = null; });
+  return refreshing;
+}
+async function call(action, payload, ms) {
+  if (!S.apiUrl) throw new Error('Server belum dihubungkan. Buka halaman Pasang untuk mengisi URL server.');
+  if (S.token && S.refresh && S.tokenExp && S.tokenExp - Date.now() < 120000) {
+    try { await refreshToken(); } catch (e) { /* jaringan putus: coba dengan token lama */ }
+  }
+  try { return await postJSON(S.apiUrl, { action, token: S.token, payload: payload || {} }, ms); }
+  catch (e) {
+    if (e.auth && S.token && S.refresh && action !== 'logout' && await refreshToken().catch(() => false)) {
+      return postJSON(S.apiUrl, { action, token: S.token, payload: payload || {} }, ms);
+    }
+    throw e;
+  }
 }
 async function api(action, payload, opt) {
   try { return await call(action, payload); }
@@ -901,8 +934,8 @@ async function refreshBoot() {
 }
 function handleAuthLost(msg) {
   const was = !!S.user;
-  LS.del('token'); LS.del('boot');
-  S.token = null; S.user = null; S.cache.clear();
+  clearSession();
+  S.user = null; S.cache.clear();
   if (S.onLeave) { try { S.onLeave(); } catch (e) { /* abaikan */ } S.onLeave = null; }
   attStop(false);
   clearInterval(S.notifTimer);
@@ -967,7 +1000,7 @@ function showLogin(msg) {
   setTimeout(() => { try { lf.username.focus({ preventScroll: true }); } catch (e) { /* abaikan */ } }, 400);
 }
 function onLoggedIn(r) {
-  S.token = r.token; LS.set('token', r.token); LS.set('boot', r.boot);
+  saveSession(r); LS.set('boot', r.boot);
   applyBoot(r.boot);
   renderShell();
   if (autoResume(r.boot, true)) return;
@@ -3390,7 +3423,62 @@ function adminSettings() {
     ${fInput('site_name', 'Nama situs', s.site_name, { req: true })}${fInput('school_name', 'Nama sekolah', s.school_name)}${fInput('tagline', 'Slogan (tampil di halaman login)', s.tagline)}${fInput('academic_year', 'Tahun ajaran', s.academic_year, { ph: '2026/2027' })}
     ${fSwitch('allow_register', 'Izinkan pendaftaran mandiri', 'Siswa dapat membuat akun sendiri dari halaman login.', !!s.allow_register)}
     ${fSwitch('teacher_import', 'Guru boleh membuat akun siswa saat impor Excel', 'Jika dimatikan, impor dari mata pelajaran hanya mendaftarkan siswa yang akunnya sudah ada.', s.teacher_import !== false)}
-    <div><button class="btn btn-primary" data-act="stSave">Simpan pengaturan</button></div></div></section>`;
+    <div><button class="btn btn-primary" data-act="stSave">Simpan pengaturan</button></div></div></section>${isSupabaseApi(S.apiUrl) && !DEMO ? `
+    <section class="card glass" style="max-width:760px;margin-top:16px" id="drvCard"><div class="card-h"><h3>${ic('upload')} Google Drive &amp; data LMS lama</h3></div><div class="form" id="drvBody"><div class="faint">Memeriksa jembatan Google Drive…</div></div></section>` : ''}`;
+  if (isSupabaseApi(S.apiUrl) && !DEMO) loadDrive();
+}
+/** Admin: status jembatan Google Drive (Apps Script Drive.gs) + pemindahan data dari Google Sheets lama. */
+async function loadDrive() {
+  const box = $('#drvBody');
+  if (!box) return;
+  let d;
+  try { d = await api('driveStatus', {}, { silent: true }); }
+  catch (e) { box.innerHTML = `<div class="err-msg">${esc(e.message)}</div>`; return; }
+  if (!$('#drvBody')) return;
+  const st = d.connected ? (d.ok ? '<b style="color:var(--green)">Terhubung</b>' : '<b style="color:var(--red)">Terhubung, tetapi bermasalah</b>') : '<b>Belum terhubung</b>';
+  box.innerHTML = `<p class="muted" style="margin:0 0 12px">Berkas unggahan (materi, tugas, gambar soal, video, dokumen) disimpan di Google Drive sekolah lewat jembatan Apps Script <b>Drive.gs</b>. <a href="setup.html#drive" target="_blank" rel="noopener">Cara memasang jembatan</a></p>
+    <div class="group" style="margin-bottom:14px"><div class="gi"><span class="k">Status</span><span class="v">${st}</span></div>${d.connected && d.account ? `<div class="gi"><span class="k">Akun Google</span><span class="v">${esc(d.account)}</span></div>` : ''}${d.connected ? `<div class="gi"><span class="k">Folder</span><span class="v">${esc(d.folder || 'LMS Sekolah - Unggahan')}</span></div>` : ''}${d.error ? `<div class="gi"><span class="k">Pesan</span><span class="v">${esc(d.error)}</span></div>` : ''}</div>
+    ${fInput('drive_url', 'URL Web App jembatan (Apps Script)', d.url, { ph: 'https://script.google.com/macros/s/…/exec', hint: 'Dari Apps Script: Terapkan → Deployment baru → Aplikasi web (akses: Siapa saja).', attrs: 'inputmode="url" autocapitalize="none" spellcheck="false"' })}
+    <div class="gap8" style="margin-bottom:18px"><button class="btn btn-primary" data-act="drvSave">${d.connected ? 'Simpan &amp; uji ulang' : 'Hubungkan'}</button>${d.connected ? `<button class="btn btn-glass" data-act="drvOff">Putuskan</button>` : ''}</div>
+    <div class="opt-row" style="cursor:default"><div class="ot"><b>Pindahkan data dari LMS lama (Google Sheets)</b><small>Mengambil semua pengguna (password lama tetap berlaku), mapel, materi, soal, nilai, tugas, forum, dan riwayat kuis/ujian dari spreadsheet LMS lama lewat jembatan yang sama. Data yang sudah ada di server ini akan diganti.</small></div></div>
+    <div><button class="btn btn-tinted" data-act="migRun" ${d.connected && d.ok ? '' : 'disabled'}>${ic('download', 'sm')} Pindahkan data dari Google Sheets</button></div>`;
+  afterRender(box);
+}
+async function runMigration(b) {
+  if (!(await ask({ title: 'Pindahkan data LMS lama?', icon: 'download', message: 'Isi Google Sheets LMS lama akan disalin ke server Supabase dan MENGGANTI data yang ada di server ini. Setelah selesai, semua pengguna (termasuk Anda) masuk dengan username dan password lama. Jangan tutup halaman ini selama proses berjalan.', ok: 'Mulai' }))) return;
+  let r = await withBusy(b, () => api('migrateBegin', {}));
+  if (r.needForce) {
+    if (!(await ask({ title: 'Hapus data di server ini?', icon: 'alert', danger: true, message: 'Server Supabase sudah berisi ' + r.users + ' pengguna dan ' + r.items + ' data mapel/kuis/tugas. Semuanya akan DIHAPUS lalu diganti dengan data dari Google Sheets.', ok: 'Hapus & pindahkan' }))) return;
+    r = await withBusy(b, () => api('migrateBegin', { force: true }));
+  }
+  const key = r.key, tables = r.tables || [], src = r.source || {};
+  const LABEL = { Settings: 'Pengaturan', Users: 'Pengguna', Categories: 'Kategori', Courses: 'Mapel', Enrolments: 'Peserta', Sections: 'Topik', Modules: 'Aktivitas', Questions: 'Soal', Attempts: 'Riwayat kuis/ujian', Submissions: 'Kiriman tugas', Posts: 'Forum', Completions: 'Penanda selesai', Announcements: 'Pengumuman' };
+  const total = Math.max(1, tables.reduce((n, t) => n + (Number(src[t]) || 0), 0));
+  let done = 0;
+  const sh = sheet({ title: 'Memindahkan data', cancel: false, dismiss: false, body: `<div style="padding:6px 2px 10px"><div class="progress" style="height:10px"><i style="width:0%;transition:width .4s"></i></div><p class="muted" id="migTxt" style="margin:12px 0 0">Memulai…</p></div>` });
+  const show = txt => { const pct = Math.min(100, Math.round(done / total * 100)); const bar = $('.progress > i', sh.el), t = $('#migTxt', sh.el); if (bar) bar.style.width = pct + '%'; if (t) t.textContent = txt + ' · ' + pct + '%'; };
+  const retry = async fn => { for (let k = 0; ; k++) { try { return await fn(); } catch (e) { if (!e.net || k >= 4) throw e; await new Promise(z => setTimeout(z, 1500 * (k + 1))); } } };
+  try {
+    for (const t of tables) {
+      let off = 0;
+      for (;;) {
+        show((LABEL[t] || t) + ' (' + off + ' dari ' + (src[t] || 0) + ')');
+        const x = await retry(() => call('migrateStep', { key, table: t, offset: off }, 150000));
+        done += Math.max(0, x.next - off); off = x.next;
+        if (x.done) break;
+      }
+    }
+    show('Menyelesaikan');
+    const e = await retry(() => call('migrateEnd', { key }, 60000));
+    sh.close(true);
+    const c = e.counts || {};
+    await ask({ title: 'Data berhasil dipindahkan', icon: 'check', message: (c.Users || 0) + ' pengguna, ' + (c.Courses || 0) + ' mapel, ' + (c.Modules || 0) + ' aktivitas, ' + (c.Questions || 0) + ' soal, ' + (c.Attempts || 0) + ' percobaan kuis/ujian, dan ' + (c.Submissions || 0) + ' kiriman tugas sudah ada di Supabase. Silakan masuk lagi dengan username dan password lama.', ok: 'Masuk lagi', cancel: false });
+    S.user = { id: 0 };
+    handleAuthLost('Data lama sudah dipindahkan. Masuk dengan username dan password lama Anda.');
+  } catch (err) {
+    sh.close(false);
+    toast('Pemindahan data terhenti: ' + err.message + ' Ulangi dari Admin › Pengaturan.', 'error');
+  }
 }
 
 /* ==========================================================================
@@ -3447,7 +3535,8 @@ const A = {
   spot: () => openSpot(),
   notifs: b => openNotifs(b),
   logout: () => logout(),
-  changeServer: async () => { if (await ask({ title: 'Ganti server?', icon: 'link', message: 'Anda akan keluar dan diminta memasukkan URL Apps Script yang baru.', ok: 'Ganti server' })) { LS.del('api_url'); LS.del('token'); LS.del('boot'); location.reload(); } },
+  changeServer: async () => { if (await ask({ title: 'Ganti server?', icon: 'link', message: 'Anda akan keluar dan diminta memasukkan URL server yang baru.', ok: 'Ganti server' })) { LS.del('api_url'); clearSession(); location.reload(); } },
+  serverDefault: () => { LS.del('api_override'); clearSession(); location.href = location.pathname; },
   meMenu: b => {
     const dark = document.documentElement.getAttribute('data-theme') === 'dark';
     menu(b, [
@@ -3759,6 +3848,21 @@ const A = {
     drawCategories();
     toast('Kategori dihapus');
   },
+  drvSave: async b => {
+    const url = need($('#drvBody'), 'drive_url', 'Tempel URL Web App jembatan Apps Script.');
+    const r = await withBusy(b, () => mutate('saveDrive', { url }));
+    S.settings.drive = true;
+    toast('Google Drive terhubung' + (r && r.account ? ' — ' + r.account : ''));
+    loadDrive();
+  },
+  drvOff: async b => {
+    if (!(await ask({ title: 'Putuskan Google Drive?', message: 'Unggahan baru tidak bisa disimpan sampai dihubungkan lagi. Berkas yang sudah ada tetap aman di Google Drive.', ok: 'Putuskan', danger: true }))) return;
+    await withBusy(b, () => mutate('saveDrive', { url: '' }));
+    S.settings.drive = false;
+    toast('Google Drive diputuskan');
+    loadDrive();
+  },
+  migRun: b => runMigration(b),
   stSave: async b => {
     const f = $('#stForm');
     const s = await withBusy(b, () => mutate('saveSettings', { site_name: need(f, 'site_name', 'Nama situs wajib diisi.'), school_name: fv(f, 'school_name'), tagline: fv(f, 'tagline'), academic_year: fv(f, 'academic_year'), allow_register: fv(f, 'allow_register'), teacher_import: fv(f, 'teacher_import') }));
@@ -3823,8 +3927,9 @@ async function start() {
   safeInit(bindGlobal, 'kontrol');
   S.apiUrl = resolveApi();
   if (!S.apiUrl) { showConnect(); return; }
-  if (LS.get('token_api', '') !== S.apiUrl) { LS.del('token'); LS.del('boot'); LS.set('token_api', S.apiUrl); } // sesi milik server lain
-  S.token = LS.get('token', null);
+  if (LS.get('token_api', '') !== S.apiUrl) { clearSession(); LS.set('token_api', S.apiUrl); } // sesi milik server lain
+  S.token = LS.get('token', null); S.refresh = LS.get('refresh', null); S.tokenExp = Number(LS.get('token_exp', 0)) || 0;
+  if (apiOverride()) setTimeout(() => toast('Memakai server dari tautan: ' + apiHost(S.apiUrl) + '. Buka ?api=default untuk kembali ke server bawaan.', 'info'), 900);
   if (!S.token) { showLogin(); refreshSettings(); return; }
   const cached = LS.get('boot', null);
   if (cached && cached.user) { applyBoot(cached); renderShell(); route(); }
@@ -3834,16 +3939,18 @@ async function start() {
     applyBoot(b); LS.set('boot', b);
     if (!cached || !cached.user) { renderShell(); if (!autoResume(b, false)) route(); } else { renderNavCourses(); renderMeChip(); autoResume(b, false); }
   } catch (e) {
-    if (e.auth || !cached) { LS.del('token'); LS.del('boot'); S.user = null; showLogin(e.auth ? e.message : 'Tidak dapat terhubung: ' + e.message); }
+    if (e.auth || !cached) { clearSession(); S.user = null; showLogin(e.auth ? e.message : 'Tidak dapat terhubung: ' + e.message); }
   }
 }
 /* ---------------------------------------------------------------- server: pengaturan, versi, koneksi */
 let versionWarned = false;
+function apiHost(u) { try { return new URL(u).host; } catch (e) { return String(u || ''); } }
 function checkVersion(v) {
   if (!v || versionWarned) return;
-  if (String(v).split('.')[0] !== APP_VERSION.split('.')[0]) {
+  const sv = Number(String(v).split('.')[0]), av = Number(APP_VERSION.split('.')[0]);
+  if (sv > av || sv < 2) {
     versionWarned = true;
-    setTimeout(() => toast('Versi server (Code.gs v' + v + ') tidak cocok dengan aplikasi v' + APP_VERSION + '. Perbarui Code.gs di Apps Script.', 'error'), 800);
+    setTimeout(() => toast(sv > av ? 'Server LMS (v' + v + ') lebih baru dari tampilan ini (v' + APP_VERSION + '). Muat ulang halaman (Ctrl+F5).' : 'Versi server (v' + v + ') terlalu lama untuk aplikasi v' + APP_VERSION + '.', 'error'), 800);
   }
 }
 async function refreshSettings() {
@@ -3862,8 +3969,10 @@ async function refreshSettings() {
   }
 }
 function serverInfoHTML() {
-  const fromCfg = !!cleanApiUrl(CFG.API_URL);
-  return `<div class="group" style="margin-top:12px"><div class="gi"><span class="k">Versi aplikasi</span><span class="v">v${esc(APP_VERSION)}</span></div><div class="gi"><span class="k">Versi server</span><span class="v">${S.settings.version ? 'v' + esc(S.settings.version) : '—'}</span></div>${S.user && S.user.role === 'admin' ? `<div class="gi"><span class="k">Server</span><span class="v ellipsis" style="max-width:60%" title="${esc(S.apiUrl)}">${DEMO ? 'Demo (di browser)' : fromCfg ? 'config.js' : 'disimpan di browser ini'}</span></div>` : ''}</div>${S.user && S.user.role === 'admin' && !fromCfg && !DEMO ? `<button class="btn btn-glass w100" style="margin-top:10px" data-act="changeServer">${ic('link', 'sm')} Ganti server</button>` : ''}`;
+  const fromCfg = !!cleanApiUrl(CFG.API_URL), ovr = !!apiOverride();
+  const kind = DEMO ? 'Demo (di browser)' : isSupabaseApi(S.apiUrl) ? 'Supabase' : 'Google Apps Script';
+  const src = DEMO ? '' : ovr ? ' · dari tautan (sementara)' : fromCfg ? ' · config.js' : ' · disimpan di browser ini';
+  return `<div class="group" style="margin-top:12px"><div class="gi"><span class="k">Versi aplikasi</span><span class="v">v${esc(APP_VERSION)}</span></div><div class="gi"><span class="k">Versi server</span><span class="v">${S.settings.version ? 'v' + esc(S.settings.version) : '—'}</span></div>${S.user && S.user.role === 'admin' ? `<div class="gi"><span class="k">Server</span><span class="v ellipsis" style="max-width:60%" title="${esc(S.apiUrl)}">${esc(kind + src)}</span></div>` : ''}</div>${ovr && !DEMO ? `<button class="btn btn-glass w100" style="margin-top:10px" data-act="serverDefault">${ic('link', 'sm')} Kembali ke server bawaan</button>` : S.user && S.user.role === 'admin' && !fromCfg && !DEMO ? `<button class="btn btn-glass w100" style="margin-top:10px" data-act="changeServer">${ic('link', 'sm')} Ganti server</button>` : ''}`;
 }
 function showConnect(prefill, msg) {
   markReady();
@@ -3871,9 +3980,9 @@ function showConnect(prefill, msg) {
   $('#root').innerHTML = `<div class="login"><div class="login-card glass thick stg">
     <div class="app-icon">${ic('link')}</div>
     <h1>Hubungkan ke server</h1>
-    <p class="sub">Tampilan LMS sudah siap. Tempel URL aplikasi web Google Apps Script (backend) Anda.</p>
+    <p class="sub">Tampilan LMS sudah siap. Tempel URL server (backend) LMS Anda.</p>
     <form id="connForm" novalidate>
-      <div class="inp-ic">${ic('link', 'sm')}<input class="input" name="url" inputmode="url" autocapitalize="none" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(prefill || '')}"></div>
+      <div class="inp-ic">${ic('link', 'sm')}<input class="input" name="url" inputmode="url" autocapitalize="none" spellcheck="false" placeholder="https://xxxx.supabase.co/functions/v1/lms" value="${esc(prefill || '')}"></div>
       <div class="err-msg ${msg ? '' : 'hidden'}" id="connErr">${esc(msg || '')}</div>
       <button class="btn btn-primary btn-lg w100" type="submit">Hubungkan</button>
     </form>
@@ -3885,7 +3994,7 @@ function showConnect(prefill, msg) {
     e.preventDefault();
     const url = cleanApiUrl(f.url.value), btn = $('button[type=submit]', f);
     const show = m => { err.textContent = m; err.classList.remove('hidden'); shakeIt($('.login-card')); };
-    if (!API_RE.test(url)) { show('Alamat belum benar. Gunakan URL aplikasi web Apps Script yang diawali https://script.google.com/ dan berakhiran /exec.'); return; }
+    if (!API_RE.test(url)) { show('Alamat belum benar. Gunakan URL Edge Function Supabase (https://….supabase.co/functions/v1/lms) atau URL Apps Script yang berakhiran /exec.'); return; }
     btn.classList.add('busy');
     try {
       const r = await postJSON(url, { action: 'ping', payload: {} }, 30000);

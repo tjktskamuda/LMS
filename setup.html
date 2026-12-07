@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Pasang LMS Sekolah</title>
-  <meta name="description" content="Panduan memasang backend Google Apps Script untuk LMS Sekolah.">
+  <meta name="description" content="Panduan memasang server Supabase dan penyimpanan Google Drive untuk LMS Sekolah.">
   <link rel="icon" href="assets/img/icon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="assets/css/app.css?v=2.7.0">
+  <link rel="stylesheet" href="assets/css/app.css?v=3.0.0">
   <script>
     (function () {
       var p = {}; try { p = JSON.parse(localStorage.getItem('lms_pref') || '{}') || {}; } catch (e) {}
@@ -63,104 +63,123 @@
   <main class="su">
     <header class="ph"><div>
       <h1>Pasang LMS Sekolah</h1>
-      <p>Tampilan LMS sudah berjalan di GitHub Pages. Halaman ini memandu Anda memasang <b>backend</b> (satu file <code>Code.gs</code> di Google Apps Script) yang menyimpan data di <b>Google Sheets</b>. Waktu yang dibutuhkan ±10 menit, cukup sekali.</p>
+      <p>Tampilan LMS berjalan di GitHub Pages. Data, login, dan semua aturan (hak akses, nilai, ujian) ada di <b>Supabase</b>. Berkas unggahan disimpan di <b>Google Drive</b> sekolah lewat jembatan kecil di Google Apps Script.</p>
     </div></header>
 
     <div class="flow" aria-label="Arsitektur">
       <div class="node glass"><b>Tampilan</b><small>GitHub Pages · repo <code>LMS</code></small></div>
-      <span class="arr">→</span>
-      <div class="node glass"><b>Backend API</b><small>Google Apps Script · <code>Code.gs</code></small></div>
-      <span class="arr">→</span>
-      <div class="node glass"><b>Database</b><small>Google Sheets · 14 tab otomatis</small></div>
+      <span class="arr">⇄</span>
+      <div class="node glass"><b>Supabase</b><small>Auth (login) · Edge Function <code>lms</code> · PostgreSQL</small></div>
+      <span class="arr">⇄</span>
+      <div class="node glass"><b>Google Drive</b><small>PDF · gambar · video · dokumen, lewat <code>Drive.gs</code></small></div>
     </div>
 
+    <h2 class="sec-h">1 · Server Supabase</h2>
     <ol class="steps">
       <li class="glass">
-        <h2>Siapkan Google Sheet untuk database</h2>
-        <p>Buka <a href="https://sheets.new" target="_blank" rel="noopener">sheets.new</a> (spreadsheet kosong), beri nama mis. <b>Database LMS</b>. Lalu menu <b>Ekstensi → Apps Script</b>. Kerjakan dari laptop/komputer.</p>
-      </li>
-      <li class="glass">
-        <h2>Tempel kode backend</h2>
-        <div class="acts">
-          <button type="button" class="btn btn-primary" id="copyCode">Salin Code.gs</button>
-          <a class="btn btn-glass" href="backend/Code.gs" target="_blank" rel="noopener">Lihat kode</a>
-          <span class="meta" id="codeMeta">memuat…</span>
-        </div>
-        <p>Di editor Apps Script: klik file <b>Code.gs</b> → <kbd>Ctrl</kbd>+<kbd>A</kbd> → <kbd>Ctrl</kbd>+<kbd>V</kbd> → <kbd>Ctrl</kbd>+<kbd>S</kbd>. <b>Tidak perlu membuat file HTML apa pun.</b></p>
-        <p id="codeCheck">Setelah ditempel, gulir ke paling bawah: nomor baris terakhir harus sama dengan jumlah baris di atas.</p>
-        <div class="manual" id="manual" hidden>
-          <p class="err-msg">Browser tidak mengizinkan salin otomatis. Seluruh kode sudah tersorot di kotak ini — tekan <kbd>Ctrl</kbd>+<kbd>C</kbd>.</p>
-          <textarea class="input" id="manualTa" readonly aria-label="Isi Code.gs"></textarea>
-        </div>
-      </li>
-      <li class="glass">
-        <h2>Jalankan setup</h2>
-        <ul>
-          <li>Di toolbar editor, pilih fungsi <code>setup</code> → klik <b>Jalankan</b>.</li>
-          <li>Muncul permintaan izin: <b>Tinjau izin</b> → pilih akun → <b>Lanjutan</b> → <b>Buka (tidak aman)</b> → <b>Izinkan</b>. Ini wajar untuk skrip buatan sendiri.</li>
-          <li>Semua tab database dibuat otomatis. Opsional: jalankan <code>isiDataContoh</code> untuk mata pelajaran, guru, dan siswa contoh.</li>
-        </ul>
-      </li>
-      <li class="glass">
-        <h2>Terapkan sebagai aplikasi web</h2>
-        <ul>
-          <li><b>Terapkan → Deployment baru</b> → ikon roda gigi → <b>Aplikasi web</b>.</li>
-          <li>Jalankan sebagai: <b>Saya</b> · Yang memiliki akses: <b>Siapa saja</b> → <b>Terapkan</b>.</li>
-          <li>Salin <b>URL aplikasi web</b> (diawali <code>https://script.google.com/</code>, berakhiran <code>/exec</code>).</li>
-        </ul>
-      </li>
-      <li class="glass">
-        <h2>Hubungkan tampilan ke backend</h2>
+        <h2>Uji koneksi ke server</h2>
+        <p>Alamat server ada di <code>assets/js/config.js</code> (<code>API_URL</code>), bentuknya <code>https://&lt;ref-proyek&gt;.supabase.co/functions/v1/lms</code>.</p>
         <div class="field">
-          <label class="lbl" for="apiUrl">URL aplikasi web Apps Script</label>
-          <input class="input" id="apiUrl" inputmode="url" autocapitalize="none" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec">
+          <label class="lbl" for="apiUrl">URL Edge Function Supabase</label>
+          <input class="input" id="apiUrl" inputmode="url" autocapitalize="none" spellcheck="false" placeholder="https://xxxx.supabase.co/functions/v1/lms">
         </div>
         <div class="acts"><button type="button" class="btn btn-primary" id="testBtn">Uji koneksi</button><span class="err-msg" id="testErr" hidden></span></div>
         <div class="ok-box" id="okBox" hidden>
           <p><b id="okText">Terhubung.</b></p>
-          <p>Simpan URL ini <b>sekali</b> di file <code>assets/js/config.js</code> agar semua guru & siswa langsung terhubung:</p>
+          <p>Bila URL ini belum ada di <code>assets/js/config.js</code>, simpan sekali agar semua guru &amp; siswa langsung terhubung:</p>
           <pre class="code" id="cfgText"></pre>
           <div class="acts">
             <button type="button" class="btn btn-tinted btn-sm" id="copyCfg">Salin isi config.js</button>
             <a class="btn btn-glass btn-sm" id="editCfg" target="_blank" rel="noopener" href="#">Buka config.js di GitHub</a>
-            <a class="btn btn-glass btn-sm" id="openHere" href="index.html">Pakai di browser ini saja</a>
+            <a class="btn btn-glass btn-sm" id="openHere" href="index.html">Coba di browser ini saja</a>
           </div>
-          <p>Di GitHub: klik ikon pensil (Edit) → hapus semua isinya → tempel → <b>Commit changes</b>. Situs diperbarui dalam ±1 menit.</p>
         </div>
       </li>
       <li class="glass">
-        <h2>Masuk dan amankan akun admin</h2>
-        <p>Buka <a href="index.html">halaman LMS</a>, masuk dengan <code>admin</code> / <code>admin123</code>, lalu segera ganti password di menu <b>Profil</b>.</p>
+        <h2>Memasang atau memperbarui Edge Function <code>lms</code></h2>
+        <ul>
+          <li>Supabase → proyek LMS → <b>Edge Functions</b> → <b>lms</b> → tab <b>Code</b> (proyek baru: <b>Deploy a new function → Via Editor</b>, nama <code>lms</code>).</li>
+          <li>Hapus isi <code>index.ts</code>, tempel seluruh kode di bawah, lalu <b>Deploy</b>.</li>
+          <li>Tab <b>Settings</b>: matikan <b>Verify JWT with legacy secret</b> → <b>Save changes</b>. Token login diperiksa di dalam kode.</li>
+          <li>Tabel database (skema <code>lms</code>) dan akun <code>admin</code> / <code>admin123</code> dibuat otomatis pada panggilan pertama. Tidak perlu menjalankan SQL.</li>
+        </ul>
+        <div class="acts">
+          <button type="button" class="btn btn-primary" id="copyFn">Salin kode Edge Function</button>
+          <a class="btn btn-glass" href="supabase/functions/lms/index.ts" target="_blank" rel="noopener">Lihat kode</a>
+          <span class="meta" id="fnMeta">memuat…</span>
+        </div>
+      </li>
+      <li class="glass">
+        <h2>Pengaturan Authentication (sekali)</h2>
+        <ul>
+          <li><b>Authentication → Sign In / Providers</b>: matikan <b>Allow new users to sign up</b>. Akun dibuat oleh LMS sendiri (admin, impor Excel, atau daftar mandiri bila diizinkan admin).</li>
+          <li><b>Authentication → Rate Limits</b>: naikkan <b>sign-ups and sign-ins</b> dan <b>token refreshes</b> (mis. 1000 per 5 menit). Semua login lewat server LMS, jadi batas bawaan (30) terlalu kecil untuk satu kelas yang masuk bersamaan. Pembatasan salah password per akun tetap dijaga LMS.</li>
+        </ul>
       </li>
     </ol>
 
-    <h2 class="sec-h">Memperbarui</h2>
-    <div class="faq">
-      <details class="glass" open><summary>Saat ada Code.gs versi baru</summary>
-        <p>Tempel Code.gs baru seperti langkah 2, lalu <b>Terapkan → Kelola deployment</b> → ikon pensil → Versi: <b>Versi baru</b> → <b>Terapkan</b>. URL tetap sama, jadi config.js tidak perlu diubah. Tanpa membuat versi baru, perubahan Code.gs tidak berlaku.</p></details>
-      <details class="glass"><summary>Tampilan (frontend)</summary>
-        <p>Tampilan diambil langsung dari repo GitHub. Setiap perubahan di repo otomatis tayang dalam ±1 menit; tidak ada yang perlu dilakukan di Apps Script.</p></details>
-    </div>
+    <h2 class="sec-h" id="drive">2 · Penyimpanan Google Drive</h2>
+    <ol class="steps">
+      <li class="glass">
+        <h2>Tempel jembatan <code>Drive.gs</code> di Apps Script</h2>
+        <p>Buka Google Sheet database LMS lama (atau spreadsheet kosong bila belum punya) → <b>Ekstensi → Apps Script</b>. Hapus seluruh isi <b>Code.gs</b>, tempel kode di bawah, simpan (<kbd>Ctrl</kbd>+<kbd>S</kbd>).</p>
+        <div class="acts">
+          <button type="button" class="btn btn-primary" id="copyCode">Salin Drive.gs</button>
+          <a class="btn btn-glass" href="backend/Drive.gs" target="_blank" rel="noopener">Lihat kode</a>
+          <span class="meta" id="codeMeta">memuat…</span>
+        </div>
+        <p id="codeCheck">Setelah ditempel, gulir ke paling bawah: nomor baris terakhir harus sama dengan jumlah baris di atas.</p>
+        <div class="manual" id="manual" hidden>
+          <p class="err-msg">Browser tidak mengizinkan salin otomatis. Seluruh kode sudah tersorot di kotak ini — tekan <kbd>Ctrl</kbd>+<kbd>C</kbd>.</p>
+          <textarea class="input" id="manualTa" readonly aria-label="Isi kode"></textarea>
+        </div>
+      </li>
+      <li class="glass">
+        <h2>Terapkan sebagai aplikasi web</h2>
+        <ul>
+          <li><b>Terapkan → Deployment baru</b> → ikon roda gigi → <b>Aplikasi web</b>. Jalankan sebagai: <b>Saya</b> · Akses: <b>Siapa saja</b> → <b>Terapkan</b> → izinkan akses Drive &amp; Sheets.</li>
+          <li>Salin <b>URL aplikasi web</b> (berakhiran <code>/exec</code>). Deployment lama (LMS lama) tidak terganggu sampai Anda pindah.</li>
+        </ul>
+      </li>
+      <li class="glass">
+        <h2>Hubungkan dari LMS</h2>
+        <p>Masuk ke LMS sebagai admin → <b>Admin › Pengaturan › Google Drive</b> → tempel URL → <b>Hubungkan</b>. LMS dan jembatan saling dipasangkan dengan kode rahasia, sehingga hanya server LMS ini yang bisa memakainya.</p>
+      </li>
+    </ol>
+
+    <h2 class="sec-h">3 · Pindah dari LMS lama (Google Sheets)</h2>
+    <ol class="steps">
+      <li class="glass">
+        <h2>Pindahkan semua data dengan satu tombol</h2>
+        <p>Setelah Google Drive terhubung (jembatan dipasang di Apps Script milik spreadsheet LMS lama), buka <b>Admin › Pengaturan</b> → <b>Pindahkan data dari Google Sheets</b>. Semua pengguna, mapel, materi, soal, nilai, tugas, forum, dan riwayat kuis/ujian disalin ke Supabase. Berkas di Drive tetap di tempatnya.</p>
+        <p>Pengguna tetap masuk dengan <b>username dan password lama</b>. Akun Supabase Auth dibuat otomatis saat masing-masing masuk pertama kali.</p>
+        <p>Lakukan saat LMS tidak dipakai (mis. sore/malam), karena data yang masuk ke Google Sheets setelah pemindahan tidak ikut terbawa.</p>
+      </li>
+      <li class="glass">
+        <h2>Mencoba server baru sebelum pindah</h2>
+        <p>Buka LMS dengan tautan <code>…/LMS/?api=https://&lt;ref&gt;.supabase.co/functions/v1/lms</code>: browser itu saja yang memakai server Supabase, pengguna lain tetap di server lama. Kembali dengan <code>?api=default</code>. Setelah semuanya siap, ganti <code>API_URL</code> di <code>config.js</code>.</p>
+      </li>
+    </ol>
 
     <h2 class="sec-h">Masalah umum</h2>
     <div class="faq">
       <details class="glass"><summary>“Tidak dapat terhubung ke server”</summary>
-        <p>Pastikan akses deployment <b>Siapa saja</b> (bukan “Siapa saja yang memiliki akun Google”) dan URL berakhiran <code>/exec</code>, bukan <code>/dev</code>. Akun Google Workspace sekolah kadang tidak menyediakan pilihan “Siapa saja”; gunakan akun Gmail biasa untuk memasang backend.</p></details>
-      <details class="glass"><summary>“Server membalas halaman web, bukan data”</summary>
-        <p>URL yang ditempel bukan URL aplikasi web, atau deployment belum diberi izin. Ulangi langkah 3–4 dan salin URL dari jendela deployment.</p></details>
-      <details class="glass"><summary>Peringatan “versi server tidak cocok”</summary>
-        <p>Code.gs di Apps Script lebih lama dari tampilan. Salin ulang Code.gs dari halaman ini, lalu buat versi deployment baru.</p></details>
+        <p>Periksa URL di config.js (harus <code>…supabase.co/functions/v1/lms</code>), dan pastikan Edge Function <b>lms</b> sudah di-deploy dengan <b>Verify JWT</b> dimatikan. Proyek Supabase gratis yang tidak dipakai 7 hari akan di-pause: buka dashboard Supabase lalu klik <b>Restore</b>.</p></details>
+      <details class="glass"><summary>“Penyimpanan Google Drive belum dihubungkan”</summary>
+        <p>Admin belum memasangkan jembatan Drive.gs. Ikuti bagian 2 di atas.</p></details>
+      <details class="glass"><summary>“Jembatan ini sudah dipasangkan dengan server LMS lain”</summary>
+        <p>Di editor Apps Script, pilih fungsi <code>lepasPasangan</code> → <b>Jalankan</b>, lalu hubungkan lagi dari Admin › Pengaturan.</p></details>
+      <details class="glass"><summary>“Terlalu banyak percobaan masuk dari jaringan ini”</summary>
+        <p>Batas login Supabase Auth masih bawaan. Naikkan di <b>Authentication → Rate Limits</b> (bagian 1, langkah 3).</p></details>
       <details class="glass"><summary>Lupa password admin</summary>
-        <p>Di Google Sheet, tab <b>Users</b>: hapus baris akun admin. Lalu jalankan fungsi <code>setup</code> — akun <code>admin</code> / <code>admin123</code> dibuat ulang.</p></details>
-      <details class="glass"><summary>Memeriksa backend</summary>
-        <p>Jalankan fungsi <code>cekInstalasi</code> di editor Apps Script. Log eksekusi menampilkan status spreadsheet, tab database, akun admin, dan URL aplikasi web.</p></details>
+        <p>Admin lain dapat mengatur password baru di Admin › Pengguna. Bila tidak ada admin lain: Supabase → <b>Table Editor</b> → skema <code>lms</code> → tabel <code>users</code> → ubah kolom <code>role</code> salah satu akun guru menjadi <code>admin</code>, lalu ganti password admin dari akun itu.</p></details>
     </div>
 
-    <div class="foot-links"><a class="btn btn-primary" href="index.html">Buka LMS</a><a class="btn btn-glass" href="demo.html">Coba demo (tanpa backend)</a></div>
+    <div class="foot-links"><a class="btn btn-primary" href="index.html">Buka LMS</a><a class="btn btn-glass" href="demo.html">Coba demo (tanpa server)</a></div>
   </main>
   <div class="toast-lite glass thick" id="toast" role="status"></div>
 
-  <script src="assets/js/glass.js?v=2.7.0"></script>
+  <script src="assets/js/glass.js?v=3.0.0"></script>
   <script>
     (function () {   // kaca optik (sama dengan aplikasi)
       var G = window.GlassGL, p = {}; if (!G) return;
@@ -170,13 +189,15 @@
       G.config({ mode: pal.mode, colors: pal.colors, dark: dark, motion: false, enabled: (p.v || 0) < 2 || (p.glass !== false && !p.reduce) });
     })();
   </script>
+  <script src="assets/js/config.js?v=3.0.0"></script>
   <script>
   (function () {
     'use strict';
     var $ = function (s) { return document.querySelector(s); };
-    var API_RE = /^https:\/\/script\.google\.com\/(?:a\/macros\/[^/]+|macros)\/s\/[\w-]{20,}\/(?:exec|dev)$/;
-    var code = null, tt;
+    var API_RE = /^https:\/\/[a-z0-9-]+\.supabase\.co\/functions\/v1\/[\w-]+$/;
+    var tt;
     function toast(m) { var t = $('#toast'); t.textContent = m; t.classList.add('show'); clearTimeout(tt); tt = setTimeout(function () { t.classList.remove('show'); }, 2600); }
+    function esc(s) { return String(s).replace(/[&<>]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]; }); }
     function copy(text) {
       if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(text).then(function () { return true; }, legacy);
       return Promise.resolve(legacy());
@@ -184,53 +205,59 @@
         try { var ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0'; document.body.appendChild(ta); ta.select(); var ok = document.execCommand('copy'); ta.remove(); return ok; } catch (e) { return false; }
       }
     }
-    var codeReady = fetch('backend/Code.gs?v=2.7.0', { cache: 'no-cache' }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); }).then(function (t) {
-      code = t.replace(/\s+$/, '');
-      var lines = code.split('\n'), m = code.match(/VERSION:\s*'([\d.]+)'/);
-      $('#codeMeta').textContent = lines.length.toLocaleString('id-ID') + ' baris · ' + Math.round(code.length / 1024) + ' KB · versi ' + (m ? m[1] : '?');
-      $('#codeCheck').innerHTML = 'Setelah ditempel, gulir ke paling bawah: nomor baris terakhir harus <b>' + lines.length.toLocaleString('id-ID') + '</b> dengan isi <code>' + lines[lines.length - 1].replace(/[&<>]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]; }) + '</code>.';
-      return code;
-    }).catch(function (e) { $('#codeMeta').textContent = 'Gagal memuat kode (' + e.message + '). Buka “Lihat kode”, lalu salin dari sana.'; });
-    $('#copyCode').addEventListener('click', function () {
-      if (!code) { toast('Kode masih dimuat, coba lagi sebentar.'); return; }
-      copy(code).then(function (ok) {
-        if (ok) { toast('Code.gs tersalin (' + code.split('\n').length.toLocaleString('id-ID') + ' baris). Tempel di Apps Script.'); return; }
-        var box = $('#manual'), ta = $('#manualTa'); box.hidden = false; ta.value = code; ta.focus(); ta.select();
+    function loader(path, meta, check) {
+      var st = { text: null };
+      fetch(path + '?v=3.0.0', { cache: 'no-cache' }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); }).then(function (t) {
+        st.text = t.replace(/\s+$/, '');
+        var lines = st.text.split('\n'), m = st.text.match(/VERSION(?:\s*=|:)\s*'([\d.]+)'/);
+        $(meta).textContent = lines.length.toLocaleString('id-ID') + ' baris · ' + Math.round(st.text.length / 1024) + ' KB · versi ' + (m ? m[1] : '?');
+        if (check) $(check).innerHTML = 'Setelah ditempel, gulir ke paling bawah: nomor baris terakhir harus <b>' + lines.length.toLocaleString('id-ID') + '</b> dengan isi <code>' + esc(lines[lines.length - 1]) + '</code>.';
+      }).catch(function (e) { $(meta).textContent = 'Gagal memuat kode (' + e.message + '). Buka “Lihat kode”, lalu salin dari sana.'; });
+      return st;
+    }
+    function copyBtn(btn, st, label) {
+      $(btn).addEventListener('click', function () {
+        if (!st.text) { toast('Kode masih dimuat, coba lagi sebentar.'); return; }
+        copy(st.text).then(function (ok) {
+          if (ok) { toast(label + ' tersalin (' + st.text.split('\n').length.toLocaleString('id-ID') + ' baris).'); return; }
+          var box = $('#manual'), ta = $('#manualTa'); box.hidden = false; ta.value = st.text; ta.focus(); ta.select();
+        });
       });
-    });
+    }
+    copyBtn('#copyCode', loader('backend/Drive.gs', '#codeMeta', '#codeCheck'), 'Drive.gs');
+    copyBtn('#copyFn', loader('supabase/functions/lms/index.ts', '#fnMeta'), 'Kode Edge Function');
     function repoInfo() {
       var h = location.hostname, seg = location.pathname.split('/').filter(Boolean);
       if (/\.github\.io$/.test(h)) return { owner: h.split('.')[0], repo: seg[0] && !/\.html$/.test(seg[0]) ? seg[0] : h };
       return { owner: 'tjktskamuda', repo: 'LMS' };
     }
-    var saved = ''; try { saved = JSON.parse(localStorage.getItem('lms_api_url') || '""') || ''; } catch (e) {}
-    if (saved) $('#apiUrl').value = saved;
+    var cfgUrl = String((window.LMS_CONFIG || {}).API_URL || '');
+    if (API_RE.test(cfgUrl)) $('#apiUrl').value = cfgUrl;
     $('#testBtn').addEventListener('click', function () {
       var url = $('#apiUrl').value.trim().replace(/[?#].*$/, '').replace(/\/+$/, ''), err = $('#testErr'), btn = $('#testBtn');
       err.hidden = true; $('#okBox').hidden = true;
       function fail(m) { err.textContent = m; err.hidden = false; }
-      if (!API_RE.test(url)) { fail('Alamat belum benar: harus diawali https://script.google.com/ dan berakhiran /exec.'); return; }
+      if (!API_RE.test(url)) { fail('Alamat belum benar: bentuknya https://<ref>.supabase.co/functions/v1/lms'); return; }
       btn.classList.add('busy');
-      fetch(url, { method: 'POST', redirect: 'follow', credentials: 'omit', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'ping', payload: {} }) })
-        .then(function (r) { return r.text(); }, function () { throw new Error('Tidak dapat terhubung. Pastikan akses deployment “Siapa saja” dan URL berakhiran /exec.'); })
+      fetch(url, { method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'ping', payload: {} }) })
+        .then(function (r) { return r.text(); }, function () { throw new Error('Tidak dapat terhubung. Periksa URL dan pastikan function sudah di-deploy.'); })
         .then(function (t) {
-          var r; try { r = JSON.parse(t); } catch (e) { throw new Error('Server membalas halaman web, bukan data. Periksa URL dan izin deployment.'); }
-          if (!r.ok) throw new Error(r.error || 'Server menolak permintaan.');
-          try { localStorage.setItem('lms_api_url', JSON.stringify(url)); } catch (e) {}
-          $('#okText').textContent = 'Terhubung ke ' + (r.data.site_name || 'LMS') + ' — backend v' + r.data.version + (/\/dev$/.test(url) ? ' (URL /dev hanya bisa dipakai pemilik skrip; gunakan URL /exec untuk siswa)' : '') + '.';
+          var r; try { r = JSON.parse(t); } catch (e) { throw new Error('Server tidak membalas data LMS. Pastikan function bernama lms dan Verify JWT dimatikan.'); }
+          if (!r.ok) throw new Error(r.error || (r.msg ? r.msg + ' — matikan Verify JWT di pengaturan function.' : 'Server menolak permintaan.'));
+          $('#okText').textContent = 'Terhubung ke ' + (r.data.site_name || 'LMS') + ' — server v' + r.data.version + '.';
           var ri = repoInfo();
           $('#cfgText').textContent = "window.LMS_CONFIG = {\n  API_URL: '" + url + "'\n};";
           $('#editCfg').href = 'https://github.com/' + ri.owner + '/' + ri.repo + '/edit/main/assets/js/config.js';
+          $('#openHere').href = 'index.html?api=' + encodeURIComponent(url);
           $('#okBox').hidden = false;
         })
         .catch(function (e) { fail(e.message); })
         .then(function () { btn.classList.remove('busy'); });
     });
     $('#copyCfg').addEventListener('click', function () {
-      var txt = '/* Konfigurasi LMS Sekolah — URL backend Apps Script */\n' + $('#cfgText').textContent + '\n';
+      var txt = '/* Konfigurasi LMS Sekolah — URL server Supabase (Edge Function "lms") */\n' + $('#cfgText').textContent + '\n';
       copy(txt).then(function (ok) { toast(ok ? 'Isi config.js tersalin.' : 'Salin manual teks di atas (Ctrl+C).'); });
     });
-    void codeReady;
   })();
   </script>
 </body>

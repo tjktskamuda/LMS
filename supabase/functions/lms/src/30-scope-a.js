@@ -656,7 +656,8 @@
           exam_copy: c.exam_copy !== false,          // blokir salin/tempel/cetak
           exam_watermark: c.exam_watermark !== false,
           exam_single: c.exam_single !== false,      // satu perangkat/tab
-          exam_lockpages: c.exam_lockpages !== false // halaman lain LMS terkunci selama ujian
+          exam_lockpages: c.exam_lockpages !== false, // halaman lain LMS terkunci selama ujian
+          grade_only: !!c.grade_only                   // setelah selesai siswa hanya melihat nilai (tanpa soal/jawaban/kunci)
         };
         case 'forum': return { teacher_only: !!c.teacher_only };
       }

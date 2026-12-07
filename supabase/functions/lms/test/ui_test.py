@@ -252,6 +252,58 @@ with sync_playwright() as pw:
             no_errors(page, u + (' HP' if mobile else ''))
             ctx.close()
 
+    @test('ujian "siswa hanya melihat nilai": halaman hasil siswa hanya nilai; form ujian baru menyalakannya')
+    def _():
+        EX = api('saveModule', {'type': 'quiz', 'course_id': C['id'], 'section_id': SECS[1]['id'], 'title': 'Ujian Nilai Saja', 'config': {'time_limit': 30, 'attempts': 0, 'exam': True, 'grade_only': True}, 'max_grade': 100}, G)['id']
+        api('importQuestions', {'module_id': EX, 'questions': [{'type': 'tf', 'text': 'Soal rahasia satu', 'answer': True}, {'type': 'tf', 'text': 'Soal rahasia dua', 'answer': False}]}, G)
+        T2 = tok('siswa2', 'siswa123')
+        st = api('startAttempt', {'id': EX, 'session': 'u'}, T2)
+        ans = {q['id']: (q['text'] == 'Soal rahasia satu') for q in st['questions']}
+        api('finishAttempt', {'id': st['attempt']['id'], 'session': 'u', 'answers': ans}, T2)
+        ctx, page = new_page()
+        login(page, 'siswa2', 'siswa123')
+        visit(page, '/review/' + st['attempt']['id'])
+        body = page.inner_text('#view')
+        assert 'Hanya nilai akhir yang ditampilkan' in body, body[:300]
+        assert '100' in body and 'Soal rahasia' not in body and page.query_selector('#view .qcard') is None
+        visit(page, '/mod/' + EX)
+        assert 'Hanya nilai akhir' in page.inner_text('#view')
+        no_errors(page, 'nilai saja siswa')
+        ctx.close()
+        ctx, page = new_page()
+        login(page, 'guru', 'guru123')
+        visit(page, '/review/' + st['attempt']['id'])
+        body = page.inner_text('#view')
+        assert 'Siswa hanya melihat nilai akhir' in body and 'Soal rahasia satu' in body
+        # form "Tambah Ujian" baru: sakelar ada & menyala; disimpan → tersimpan grade_only
+        visit(page, '/course/' + C['id'])
+        def open_form(kind):
+            if not page.is_checked('#editSw'):
+                page.locator('#editSw').evaluate('e => { e.checked = true; e.dispatchEvent(new Event("change", { bubbles: true })); }')
+            page.wait_for_selector('[data-act=addActivity]', timeout=8000)
+            page.click('[data-act=addActivity] >> nth=0')
+            page.wait_for_selector('.cho[data-type=%s]' % kind, timeout=8000)
+            page.wait_for_timeout(400)
+            page.click('.cho[data-type=%s]' % kind)
+        open_form('exam')
+        page.wait_for_selector('input[name=grade_only]', state='attached', timeout=8000)
+        assert page.is_checked('input[name=grade_only]'), 'grade_only harus menyala untuk ujian baru'
+        assert 'Siswa hanya melihat nilai' in page.inner_text('body')
+        page.fill('input[name=title]', 'Ujian Form UI')
+        page.click('[data-ok]')
+        page.wait_for_timeout(2000)
+        mods = [m for s_ in api('course', {'id': C['id']}, G)['sections'] for m in s_.get('modules', []) if m.get('title') == 'Ujian Form UI']
+        assert mods, 'ujian dari form tidak tersimpan'
+        cfg = api('module', {'id': mods[0]['id']}, G)['module']['config']
+        cfg = cfg if isinstance(cfg, dict) else __import__('json').loads(cfg or '{}')
+        assert cfg.get('grade_only') is True and cfg.get('exam') is True, cfg
+        # kuis biasa: sakelar tidak muncul
+        open_form('quiz')
+        page.wait_for_selector('input[name=shuffle]', state='attached', timeout=8000)
+        assert page.locator('input[name=grade_only]').count() == 0, 'kuis biasa tidak boleh punya sakelar ini'
+        no_errors(page, 'nilai saja guru')
+        ctx.close()
+
     @test('?api= : mencoba server lain di satu browser, ?api=default kembali')
     def _():
         ctx, page = new_page()

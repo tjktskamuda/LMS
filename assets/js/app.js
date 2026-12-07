@@ -1,5 +1,5 @@
 /* ==========================================================================
-   LMS SEKOLAH — Aplikasi frontend (SPA) · versi 3.0.0
+   LMS SEKOLAH — Aplikasi frontend (SPA) · versi 3.1.0
    Di-hosting di GitHub Pages, berkomunikasi dengan backend Supabase Edge Function "lms"
    (assets/js/config.js → API_URL) melalui fetch() JSON. Database: Supabase PostgreSQL,
    login: Supabase Auth, berkas: Google Drive (lewat jembatan Apps Script).
@@ -8,7 +8,7 @@
 (function () {
 'use strict';
 window.__LMS_LOADED = true;
-const APP_VERSION = '3.0.0';
+const APP_VERSION = '3.1.0';
 const MIN_API = '2.6.0';
 const TAB_ID = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);   // identitas tab ini (mode ujian: satu perangkat/tab)
 const markReady = () => { window.__LMS_READY = true; };
@@ -1581,7 +1581,7 @@ function openModuleForm(type, o) {
     body += dates('Dibuka', 'Ditutup') + `<div class="row3">${fInput('time_limit', 'Batas waktu (menit)', m ? cfg.time_limit || 0 : asExam ? 90 : 30, { type: 'number', attrs: 'min="0" max="600"', hint: '0 = tanpa batas' })}${fInput('attempts', 'Kesempatan', m ? cfg.attempts || 0 : 1, { type: 'number', attrs: 'min="0" max="50"', hint: '0 = tak terbatas' })}${fInput('max_grade', 'Nilai maksimal', m ? m.max_grade : 100, { type: 'number', attrs: 'min="1" max="1000"' })}</div>
       <div class="row2">${fSelect('grade_method', 'Metode penilaian', Object.keys(GM).map(k => [k, GM[k]]), cfg.grade_method || 'highest')}${fInput('pick', 'Jumlah soal yang tampil', m ? cfg.pick || 0 : 0, { type: 'number', attrs: 'min="0" max="500"', hint: '0 = semua soal. Isi mis. 25 → tiap siswa mendapat 25 soal acak dari bank soal.' })}</div>
       <div class="opt-stack">${fSwitch('shuffle', 'Acak urutan soal', 'Setiap siswa mendapat urutan soal berbeda.', m ? !!cfg.shuffle : asExam)}${fSwitch('shuffle_options', 'Acak urutan opsi jawaban', 'Untuk soal pilihan ganda.', m ? !!cfg.shuffle_options : true)}${fSwitch('review', 'Tampilkan kunci jawaban', 'Aktif: siswa melihat jawaban benar & tanda benar/salah per soal setelah selesai. Mati: siswa hanya melihat nilai akhir dan jawabannya sendiri.', m ? cfg.review !== false : !asExam)}${fSwitch('pause_offline', 'Jeda waktu saat internet terputus', 'Untuk kuis berbatas waktu: sisa waktu tidak berkurang selama koneksi siswa putus, lalu siswa melanjutkan dengan soal yang sama.' + (asExam ? ' Pada ujian, jeda hanya untuk gangguan bersama (listrik/router mati); siswa yang terputus sendirian saat peserta lain online tetap dihitung waktunya dan dicatat sebagai pelanggaran.' : ''), cfg.pause_offline !== false)}</div>
-      ${asExam ? examFormHTML(cfg) : ''}`;
+      ${asExam ? examFormHTML(cfg, !m) : ''}`;
   }
   if (type === 'forum') body += fSwitch('teacher_only', 'Hanya guru yang dapat memulai diskusi', 'Cocok untuk forum pengumuman. Siswa tetap dapat membalas.', !!cfg.teacher_only);
   body += `<div class="row2">${fSelect('section_id', 'Topik', secOpts, secVal)}<div class="field"><label class="lbl">Visibilitas</label>${fSwitch('visible', 'Tampilkan untuk siswa', '', m ? m.visible : true)}</div></div></div>`;
@@ -1614,20 +1614,20 @@ function openModuleForm(type, o) {
     }
   });
 }
-function examFormHTML(cfg) {
+function examFormHTML(cfg, isNew) {
   const tok = cfg.exam_token || '';
   return `<div class="exam-form"><div class="ef-h">${ic('shield')}<div><b>Anti-curang selalu aktif</b><div class="muted" style="font-size:13px">Berlaku di Android, iPhone/iPad, Mac, dan Windows: deteksi keluar aplikasi/tab/jendela, layar terbagi, salin-tempel, cetak, dan pintasan DevTools. Pelanggaran dilaporkan ke guru.</div></div></div>
     <div id="examOpts">
       <div class="row3">${fInput('exam_token', 'Token ujian', tok, { ph: 'mis. KKA25', hint: 'Opsional. Siswa wajib memasukkan token untuk mulai.', attrs: 'maxlength="20" autocomplete="off" style="text-transform:uppercase"' })}${fInput('exam_max', 'Batas pelanggaran', cfg.exam_max || 3, { type: 'number', attrs: 'min="1" max="50"' })}${fSelect('exam_action', 'Jika batas tercapai', [['lock', 'Kunci (guru membuka)'], ['submit', 'Kirim otomatis'], ['log', 'Catat saja']], cfg.exam_action || 'lock')}</div>
       <div class="row" style="gap:8px;margin:-4px 0 12px"><button type="button" class="btn btn-glass btn-sm" data-act="examTokGen">${ic('refresh', 'sm')} Buat token acak</button></div>
-      <div class="opt-stack">${fSwitch('exam_fullscreen', 'Wajib layar penuh', 'Keluar dari layar penuh dihitung pelanggaran. iPhone tidak mendukung layar penuh untuk situs web — tetap diawasi dengan cara lain.', cfg.exam_fullscreen !== false)}${fSwitch('exam_copy', 'Blokir salin, tempel, klik kanan & cetak', '', cfg.exam_copy !== false)}${fSwitch('exam_watermark', 'Watermark nama siswa di layar', 'Mencegah foto/tangkapan layar disebarkan tanpa jejak.', cfg.exam_watermark !== false)}${fSwitch('exam_single', 'Hanya satu perangkat/tab', 'Jika ujian dibuka di tempat lain, tempat lama berhenti dan perpindahan dicatat.', cfg.exam_single !== false)}${fSwitch('exam_lockpages', 'Kunci halaman lain LMS selama ujian', 'Siswa tidak bisa membuka materi/forum sampai ujian selesai, termasuk dari perangkat lain.', cfg.exam_lockpages !== false)}</div>
+      <div class="opt-stack">${fSwitch('exam_fullscreen', 'Wajib layar penuh', 'Keluar dari layar penuh dihitung pelanggaran. iPhone tidak mendukung layar penuh untuk situs web — tetap diawasi dengan cara lain.', cfg.exam_fullscreen !== false)}${fSwitch('exam_copy', 'Blokir salin, tempel, klik kanan & cetak', '', cfg.exam_copy !== false)}${fSwitch('exam_watermark', 'Watermark nama siswa di layar', 'Mencegah foto/tangkapan layar disebarkan tanpa jejak.', cfg.exam_watermark !== false)}${fSwitch('exam_single', 'Hanya satu perangkat/tab', 'Jika ujian dibuka di tempat lain, tempat lama berhenti dan perpindahan dicatat.', cfg.exam_single !== false)}${fSwitch('exam_lockpages', 'Kunci halaman lain LMS selama ujian', 'Siswa tidak bisa membuka materi/forum sampai ujian selesai, termasuk dari perangkat lain.', cfg.exam_lockpages !== false)}${fSwitch('grade_only', 'Siswa hanya melihat nilai', 'Setelah ujian selesai, siswa hanya melihat nilai akhirnya. Soal, jawaban yang dipilih, dan kunci jawaban tidak ditampilkan (tidak dikirim ke perangkat siswa). Guru tetap melihat koreksi lengkap.', isNew ? true : !!cfg.grade_only)}</div>
     </div></div>`;
 }
 function examFormVal(r, on) {
   if (!on) return { exam: false };
   const max = Math.floor(+fv(r, 'exam_max') || 3);
   if (max < 1 || max > 50) throw new Error('Batas pelanggaran harus 1–50.');
-  return { exam: true, exam_token: String(fv(r, 'exam_token') || '').replace(/\s+/g, '').toUpperCase(), exam_max: max, exam_action: fv(r, 'exam_action'), exam_fullscreen: fv(r, 'exam_fullscreen'), exam_copy: fv(r, 'exam_copy'), exam_watermark: fv(r, 'exam_watermark'), exam_single: fv(r, 'exam_single'), exam_lockpages: fv(r, 'exam_lockpages') };
+  return { exam: true, exam_token: String(fv(r, 'exam_token') || '').replace(/\s+/g, '').toUpperCase(), exam_max: max, exam_action: fv(r, 'exam_action'), exam_fullscreen: fv(r, 'exam_fullscreen'), exam_copy: fv(r, 'exam_copy'), exam_watermark: fv(r, 'exam_watermark'), exam_single: fv(r, 'exam_single'), exam_lockpages: fv(r, 'exam_lockpages'), grade_only: fv(r, 'grade_only') };
 }
 async function editModule(id, after) {
   try {
@@ -1994,7 +1994,7 @@ function quizInfoGroup(d) {
     ${c.time_limit ? `<div class="gi"><span class="k">Jika internet terputus</span><span class="v">${!d.pauseOffline ? 'Waktu tetap berjalan' : d.exam ? 'Gangguan listrik/jaringan bersama: waktu dijeda. Terputus sendirian saat peserta lain online: waktu tetap berjalan & dicatat' : 'Waktu dijeda — lanjutkan dengan soal & sisa waktu yang sama'}</span></div>` : ''}
     <div class="gi"><span class="k">Kesempatan mengerjakan</span><span class="v">${c.attempts ? c.attempts + ' kali' : 'Tak terbatas'}</span></div>
     <div class="gi"><span class="k">Metode penilaian</span><span class="v">${GM[c.grade_method] || GM.highest}</span></div>
-    <div class="gi"><span class="k">Kunci jawaban setelah selesai</span><span class="v">${c.review !== false ? 'Ditampilkan' : 'Tidak ditampilkan — hanya nilai akhir'}</span></div>
+    ${d.exam && d.exam.gradeOnly ? `<div class="gi"><span class="k">Setelah selesai, siswa melihat</span><span class="v">Hanya nilai akhir — soal &amp; jawaban tidak ditampilkan</span></div>` : `<div class="gi"><span class="k">Kunci jawaban setelah selesai</span><span class="v">${c.review !== false ? 'Ditampilkan' : 'Tidak ditampilkan — hanya nilai akhir'}</span></div>`}
     <div class="gi"><span class="k">Jumlah soal</span><span class="v">${quizCountText(d)}</span></div>
     ${d.exam ? `<div class="gi"><span class="k">Mode ujian</span><span class="v">${ic('shield', 'sm')} Anti-curang aktif · batas ${d.exam.max} pelanggaran → ${d.exam.action === 'lock' ? 'dikunci' : d.exam.action === 'submit' ? 'dikirim otomatis' : 'dicatat'}</span></div>
     <div class="gi"><span class="k">Pengawasan</span><span class="v">${[d.exam.fullscreen ? 'layar penuh' : '', 'deteksi keluar aplikasi/tab', d.exam.copy ? 'salin-tempel diblokir' : '', d.exam.single ? 'satu perangkat' : '', d.exam.watermark ? 'watermark' : ''].filter(Boolean).join(' · ')}</span></div>
@@ -2999,12 +2999,14 @@ async function pageReview(id) {
       ${a.pause_count ? `<div class="gi"><span class="k">Waktu dijeda</span><span class="v">${pauseText(a)}</span></div>` : ''}
       <div class="gi"><span class="k">Nilai</span><span class="v">${fNum(a.grade)} / ${fNum(q.max_grade)}</span></div>
       ${q.exam ? `<div class="gi"><span class="k">Pelanggaran ujian</span><span class="v">${a.violations ? `<span class="chip orange">${ic('alert', 'sm')} ${a.violations}</span>` : '0'}${d.role === 'teacher' && a.vlog && a.vlog.length ? ` <button class="btn btn-plain btn-sm" data-act="rvLog">Lihat log</button>` : ''}</span></div>` : ''}</div>
-      <div class="qnav" style="margin-top:14px">${d.items.map((it, k) => `<button class="qn ${it.response === null ? '' : !d.showAnswers ? 'ans' : it.fraction >= 1 ? 'ok' : it.fraction > 0 ? 'part' : 'bad'}" data-act="rvJump" data-k="${k}">${k + 1}</button>`).join('')}</div>
+      ${d.items.length ? `<div class="qnav" style="margin-top:14px">${d.items.map((it, k) => `<button class="qn ${it.response === null ? '' : !d.showAnswers ? 'ans' : it.fraction >= 1 ? 'ok' : it.fraction > 0 ? 'part' : 'bad'}" data-act="rvJump" data-k="${k}">${k + 1}</button>`).join('')}</div>` : ''}
       <button class="btn btn-primary w100" style="margin-top:14px" data-go="/mod/${q.id}">${q.exam ? 'Kembali ke ujian' : 'Kembali ke kuis'}</button></section></div></div>`);
 }
 let RV_WHO = 'Jawaban Anda';
 /* Catatan di tinjauan: siswa saat kunci jawaban disembunyikan, atau guru agar tahu apa yang dilihat siswa. */
 function reviewNoteHTML(d) {
+  if (d.gradeOnly && d.role !== 'teacher') return `<div class="pick-note">${ic('eyeoff')}<div><b>Hanya nilai akhir yang ditampilkan</b><div>Guru mengatur ${d.quiz.exam ? 'ujian' : 'kuis'} ini agar siswa hanya melihat nilai. Soal, jawaban yang Anda pilih, dan kunci jawaban tidak ditampilkan.</div></div></div>`;
+  if (d.gradeOnly && d.role === 'teacher') return `<div class="pick-note">${ic('eyeoff')}<div><b>Siswa hanya melihat nilai akhir</b><div>Soal, jawaban siswa, dan koreksi di bawah hanya tampil untuk guru. Siswa tidak menerima data soal sama sekali setelah ujian selesai.</div></div></div>`;
   if (!d.showAnswers) return `<div class="pick-note">${ic('eyeoff')}<div><b>Kunci jawaban tidak ditampilkan</b><div>Guru menyembunyikan kunci jawaban dan koreksi per soal untuk ${d.quiz.exam ? 'ujian' : 'kuis'} ini. Anda hanya dapat melihat nilai akhir dan jawaban yang Anda pilih.</div></div></div>`;
   if (d.role === 'teacher' && d.studentSees === false) return `<div class="pick-note">${ic('eyeoff')}<div><b>Siswa tidak melihat kunci jawaban</b><div>Tanda benar/salah, poin per soal, dan jawaban benar di bawah hanya tampil untuk guru. Siswa hanya melihat nilai akhir dan jawabannya sendiri.</div></div></div>`;
   return '';

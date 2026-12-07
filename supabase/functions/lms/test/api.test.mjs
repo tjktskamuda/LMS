@@ -506,6 +506,30 @@ await test('ujian: token wajib, pelanggaran dihitung & mengunci, kunci dibuka gu
   F.examId = qid;
 });
 
+await test('ujian: "siswa hanya melihat nilai" — soal, jawaban & kunci tidak dikirim ke siswa; guru tetap lengkap', async () => {
+  const qid = await mkQuiz(F, { time_limit: 60, attempts: 0, exam: true, exam_max: 5, review: true, grade_only: true }, Q5);
+  const mv = await ok('module', { id: qid }, F.T[3]);
+  assert.equal(mv.exam.gradeOnly, true);
+  const st = await ok('startAttempt', { id: qid, session: 'g' }, F.T[3]);
+  await ok('finishAttempt', { id: st.attempt.id, session: 'g', answers: rightAnswers(st, KEY5) }, F.T[3]);
+  const rv = await ok('review', { id: st.attempt.id }, F.T[3]);
+  assert.equal(rv.gradeOnly, true); assert.equal(rv.showAnswers, false); assert.deepEqual(rv.items, []);
+  assert.equal(rv.attempt.grade, 100);
+  const txt = JSON.stringify(rv);
+  ['Ibukota?', 'Pilih genap', 'Bumi bulat', 'Jakarta', '"correct"', '"response"'].forEach((w) => assert.ok(txt.indexOf(w) < 0, 'bocor: ' + w));
+  const tv = await ok('review', { id: st.attempt.id }, F.G);
+  assert.equal(tv.gradeOnly, true); assert.equal(tv.showAnswers, true); assert.equal(tv.items.length, 5);
+  assert.ok(tv.items.every((i) => i.correct !== undefined));
+  assert.equal((await ok('myGrades', {}, F.T[3]))[0].items.find((i) => i.id === qid).grade, 100, 'nilai tetap tampil di Nilai saya');
+  // dimatikan lagi → siswa kembali melihat soal & jawabannya (kunci mengikuti "Tampilkan kunci jawaban")
+  await ok('saveModule', { id: qid, section_id: F.secs[1].id, title: 'Ujian', config: { time_limit: 60, attempts: 0, exam: true, exam_max: 5, review: false, grade_only: false }, max_grade: 100 }, F.G);
+  const rv2 = await ok('review', { id: st.attempt.id }, F.T[3]);
+  assert.equal(rv2.gradeOnly, false); assert.equal(rv2.items.length, 5); assert.ok(!/"correct"/.test(JSON.stringify(rv2.items)));
+  // kuis biasa tidak memakai pengaturan ini walau dikirim
+  await ok('saveModule', { id: qid, section_id: F.secs[1].id, title: 'Ujian', config: { time_limit: 60, attempts: 0, exam: true, grade_only: true }, max_grade: 100 }, F.G);
+  F.gradeOnlyExam = qid; F.gradeOnlyAtt = st.attempt.id;
+});
+
 await test('ujian: aksi "kirim otomatis" saat batas pelanggaran tercapai', async () => {
   const qid = await mkQuiz(F, { time_limit: 60, attempts: 0, exam: true, exam_max: 2, exam_action: 'submit' }, Q5);
   const st = await ok('startAttempt', { id: qid, session: 'k' }, F.T[2]);

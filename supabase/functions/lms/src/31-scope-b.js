@@ -739,7 +739,7 @@
       return {
         on: true, token: !!cfg.exam_token, max: num_(cfg.exam_max, 3), action: cfg.exam_action || 'lock',
         fullscreen: cfg.exam_fullscreen !== false, copy: cfg.exam_copy !== false, watermark: cfg.exam_watermark !== false,
-        single: cfg.exam_single !== false, lockpages: cfg.exam_lockpages !== false
+        single: cfg.exam_single !== false, lockpages: cfg.exam_lockpages !== false, gradeOnly: !!cfg.grade_only
       };
     }
     function examStatus_(t, cfg) {
@@ -867,7 +867,15 @@
       // "Tampilkan kunci jawaban" dimatikan → siswa hanya menerima nilai akhir dan jawabannya sendiri.
       // Tanda benar/salah & poin per soal juga tidak dikirim, karena dari situ kunci jawaban bisa ditebak
       // (mis. soal Benar/Salah, atau dibandingkan antar-percobaan).
-      const cfg = json_(m.config, {}), studentSees = cfg.review !== false, showAns = isT || studentSees;
+      const cfg = json_(m.config, {}), gradeOnly = !!cfg.grade_only, studentSees = cfg.review !== false && !gradeOnly, showAns = isT || studentSees;
+      const owner = await DB.get('Users', t.user_id);
+      const head = {
+        attempt: attOut_(t, isT ? {} : null), user: owner ? briefUser_(owner) : null, role: a.role,
+        quiz: { id: m.id, title: m.title, course_id: m.course_id, max_grade: num_(m.max_grade, 100), exam: isExam_(m) },
+        showAnswers: showAns, studentSees: studentSees, gradeOnly: gradeOnly
+      };
+      // "Siswa hanya melihat nilai": soal, jawaban siswa, dan kunci tidak dikirim sama sekali ke siswa.
+      if (gradeOnly && !isT) return Object.assign(head, { items: [] });
       const qById = mapBy_(await DB.where('Questions', { module_id: m.id }), 'id');
       const answers = json_(t.answers, {});
       const items = json_(t.layout, []).map(function (L) {
@@ -885,12 +893,7 @@
         }
         return o;
       }).filter(Boolean);
-      const owner = await DB.get('Users', t.user_id);
-      return {
-        attempt: attOut_(t, isT ? {} : null), user: owner ? briefUser_(owner) : null, role: a.role,
-        quiz: { id: m.id, title: m.title, course_id: m.course_id, max_grade: num_(m.max_grade, 100), exam: isExam_(m) },
-        items: items, showAnswers: showAns, studentSees: studentSees
-      };
+      return Object.assign(head, { items: items });
     }
 
     async function actDeleteAttempt_(ctx, p) {

@@ -37,7 +37,7 @@ Tabel database dan akun admin awal dibuat sendiri oleh function pada panggilan p
 
 - **Siswa:** dasbor & linimasa tenggat, kalender, katalog dan daftar mandiri dengan kunci, progres per mapel, tugas (teks + berkas), kuis dengan timer, forum, laporan nilai.
 - **Guru:** mata pelajaran dengan topik, mode edit, 7 jenis aktivitas (Tugas, Kuis, Ujian, Forum, Halaman, Berkas, Tautan URL, Teks & Media), penilaian tugas, bank soal (PG, PG kompleks, benar/salah, isian), impor soal dari **Excel** atau **Aiken**, buku nilai + ekspor CSV, impor siswa dari **Excel**.
-- **Ujian:** token, layar penuh, deteksi keluar aplikasi/tab, satu perangkat, halaman lain terkunci, kunci otomatis, log pelanggaran, jam server yang dijeda saat listrik/router lab padam tetapi tetap berjalan bila siswa memutus Wi-Fi sendirian.
+- **Ujian:** token, layar penuh, deteksi keluar aplikasi/tab, satu perangkat, halaman lain terkunci, kunci otomatis, log pelanggaran, opsi **siswa hanya melihat nilai** (soal & jawaban tidak dikirim ke siswa setelah selesai), jam server yang dijeda saat listrik/router lab padam tetapi tetap berjalan bila siswa memutus Wi-Fi sendirian.
 - **Admin:** kelola pengguna (impor Excel/CSV, reset password, nonaktifkan), kategori, semua mapel, pengumuman, pengaturan situs, Google Drive, pemindahan data dari LMS lama.
 
 ## Struktur

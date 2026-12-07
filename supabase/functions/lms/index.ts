@@ -21,7 +21,7 @@ import postgres from 'npm:postgres@3.4.5';
  *  Berkas ini dibuat oleh build.mjs dari folder src/. Jangan sunting index.ts langsung.
  * ============================================================================
  */
-const VERSION = '3.0.0';
+const VERSION = '3.1.0';
 
 function createLms(deps) {
   const sql = deps.sql;
@@ -1201,7 +1201,8 @@ function createLms(deps) {
           exam_copy: c.exam_copy !== false,          // blokir salin/tempel/cetak
           exam_watermark: c.exam_watermark !== false,
           exam_single: c.exam_single !== false,      // satu perangkat/tab
-          exam_lockpages: c.exam_lockpages !== false // halaman lain LMS terkunci selama ujian
+          exam_lockpages: c.exam_lockpages !== false, // halaman lain LMS terkunci selama ujian
+          grade_only: !!c.grade_only                   // setelah selesai siswa hanya melihat nilai (tanpa soal/jawaban/kunci)
         };
         case 'forum': return { teacher_only: !!c.teacher_only };
       }
@@ -2075,7 +2076,7 @@ function createLms(deps) {
       return {
         on: true, token: !!cfg.exam_token, max: num_(cfg.exam_max, 3), action: cfg.exam_action || 'lock',
         fullscreen: cfg.exam_fullscreen !== false, copy: cfg.exam_copy !== false, watermark: cfg.exam_watermark !== false,
-        single: cfg.exam_single !== false, lockpages: cfg.exam_lockpages !== false
+        single: cfg.exam_single !== false, lockpages: cfg.exam_lockpages !== false, gradeOnly: !!cfg.grade_only
       };
     }
     function examStatus_(t, cfg) {
@@ -2203,7 +2204,15 @@ function createLms(deps) {
       // "Tampilkan kunci jawaban" dimatikan → siswa hanya menerima nilai akhir dan jawabannya sendiri.
       // Tanda benar/salah & poin per soal juga tidak dikirim, karena dari situ kunci jawaban bisa ditebak
       // (mis. soal Benar/Salah, atau dibandingkan antar-percobaan).
-      const cfg = json_(m.config, {}), studentSees = cfg.review !== false, showAns = isT || studentSees;
+      const cfg = json_(m.config, {}), gradeOnly = !!cfg.grade_only, studentSees = cfg.review !== false && !gradeOnly, showAns = isT || studentSees;
+      const owner = await DB.get('Users', t.user_id);
+      const head = {
+        attempt: attOut_(t, isT ? {} : null), user: owner ? briefUser_(owner) : null, role: a.role,
+        quiz: { id: m.id, title: m.title, course_id: m.course_id, max_grade: num_(m.max_grade, 100), exam: isExam_(m) },
+        showAnswers: showAns, studentSees: studentSees, gradeOnly: gradeOnly
+      };
+      // "Siswa hanya melihat nilai": soal, jawaban siswa, dan kunci tidak dikirim sama sekali ke siswa.
+      if (gradeOnly && !isT) return Object.assign(head, { items: [] });
       const qById = mapBy_(await DB.where('Questions', { module_id: m.id }), 'id');
       const answers = json_(t.answers, {});
       const items = json_(t.layout, []).map(function (L) {
@@ -2221,12 +2230,7 @@ function createLms(deps) {
         }
         return o;
       }).filter(Boolean);
-      const owner = await DB.get('Users', t.user_id);
-      return {
-        attempt: attOut_(t, isT ? {} : null), user: owner ? briefUser_(owner) : null, role: a.role,
-        quiz: { id: m.id, title: m.title, course_id: m.course_id, max_grade: num_(m.max_grade, 100), exam: isExam_(m) },
-        items: items, showAnswers: showAns, studentSees: studentSees
-      };
+      return Object.assign(head, { items: items });
     }
 
     async function actDeleteAttempt_(ctx, p) {

@@ -993,7 +993,8 @@ function buildConfig_(t, c) {
       exam_copy: c.exam_copy !== false,          // blokir salin/tempel/cetak
       exam_watermark: c.exam_watermark !== false,
       exam_single: c.exam_single !== false,      // satu perangkat/tab
-      exam_lockpages: c.exam_lockpages !== false // halaman lain LMS terkunci selama ujian
+      exam_lockpages: c.exam_lockpages !== false, // halaman lain LMS terkunci selama ujian
+      grade_only: !!c.grade_only                   // setelah selesai siswa hanya melihat nilai
     };
     case 'forum': return { teacher_only: !!c.teacher_only };
   }
@@ -1869,7 +1870,7 @@ function examInfo_(cfg) {
   return {
     on: true, token: !!cfg.exam_token, max: num_(cfg.exam_max, 3), action: cfg.exam_action || 'lock',
     fullscreen: cfg.exam_fullscreen !== false, copy: cfg.exam_copy !== false, watermark: cfg.exam_watermark !== false,
-    single: cfg.exam_single !== false, lockpages: cfg.exam_lockpages !== false
+    single: cfg.exam_single !== false, lockpages: cfg.exam_lockpages !== false, gradeOnly: !!cfg.grade_only
   };
 }
 function examStatus_(t, cfg) {
@@ -2000,7 +2001,13 @@ function actReview_(ctx, p) {
   // "Tampilkan kunci jawaban" dimatikan → siswa hanya menerima nilai akhir dan jawabannya sendiri.
   // Tanda benar/salah & poin per soal juga tidak dikirim, karena dari situ kunci jawaban bisa ditebak
   // (mis. soal Benar/Salah, atau dibandingkan antar-percobaan).
-  const cfg = json_(m.config, {}), studentSees = cfg.review !== false, showAns = isT || studentSees;
+  const cfg = json_(m.config, {}), gradeOnly = !!cfg.grade_only, studentSees = cfg.review !== false && !gradeOnly, showAns = isT || studentSees;
+  const owner0 = DB.get('Users', t.user_id);
+  if (gradeOnly && !isT) return {
+    attempt: attOut_(t, null), user: owner0 ? briefUser_(owner0) : null, role: a.role,
+    quiz: { id: m.id, title: m.title, course_id: m.course_id, max_grade: num_(m.max_grade, 100), exam: isExam_(m) },
+    showAnswers: false, studentSees: false, gradeOnly: true, items: []
+  };
   const qById = mapBy_(DB.where('Questions', function (q) { return q.module_id === m.id; }), 'id');
   const answers = json_(t.answers, {});
   const items = json_(t.layout, []).map(function (L) {
@@ -2022,7 +2029,7 @@ function actReview_(ctx, p) {
   return {
     attempt: attOut_(t, isT ? {} : null), user: owner ? briefUser_(owner) : null, role: a.role,
     quiz: { id: m.id, title: m.title, course_id: m.course_id, max_grade: num_(m.max_grade, 100), exam: isExam_(m) },
-    items: items, showAnswers: showAns, studentSees: studentSees
+    showAnswers: showAns, studentSees: studentSees, gradeOnly: gradeOnly, items: items
   };
 }
 

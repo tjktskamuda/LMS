@@ -142,6 +142,23 @@ await test('fixture: guru, impor 5 siswa, mapel, peserta per kelas', async () =>
   const st = await ctl('state'); assert.equal(st.authUsers, 8);   // admin, 2 guru, 5 siswa sudah login
 });
 
+await test('serentak: 1 kelas login bersamaan (melebihi jumlah koneksi) tanpa macet, termasuk aktivasi pertama', async () => {
+  const rows = Array.from({ length: 14 }, (_, i) => ({ name: 'Serentak ' + i, username: 'srt' + i, password: 'pw' + i + 'xx', kelas: 'SRT' }));
+  await ok('importUsers', { rows }, F.A);
+  const t = Date.now();
+  const res = await Promise.race([
+    Promise.all(rows.map((r) => raw('login', { username: r.username, password: r.password }))),
+    new Promise((z) => setTimeout(() => z('MACET'), 20000))
+  ]);
+  assert.notEqual(res, 'MACET', 'login serentak macet');
+  assert.ok(res.every((r) => r.ok), JSON.stringify(res.find((r) => !r.ok)));
+  const again = await Promise.all(rows.map((r) => raw('login', { username: r.username, password: r.password })));
+  assert.ok(again.every((r) => r.ok));
+  const users = (await ok('users', {}, F.A)).filter((u) => /^srt/.test(u.username)).map((u) => u.id);
+  await ok('deleteUsers', { ids: users }, F.A);
+  console.log('      (28 login serentak: ' + (Date.now() - t) + ' ms)');
+});
+
 await test('ganti password (akun Auth): lama salah ditolak, baru berlaku, lama tidak', async () => {
   await bad('changePassword', { old: 'salah', password: 'baru1234' }, F.T[5], /lama salah/);
   await bad('changePassword', { old: 'siswa123', password: 'abc' }, F.T[5], /minimal 4/);

@@ -1,17 +1,44 @@
 // Uji langsung di proyek Supabase asli (dijalankan sebagai Edge Function sementara "lms-selftest").
-// Memanggil function "lms" yang sudah di-deploy lewat HTTP, dengan Supabase Auth & PostgreSQL asli.
-// Akun uji dibuat dengan password acak yang tidak pernah keluar dari server, lalu semua data uji dihapus.
-async function liveSelftest(sql, env) {
-  const FN = env.SUPABASE_URL + '/functions/v1/lms';
+// Tahap 1 memanggil function "lms" yang sudah di-deploy lewat HTTP. Tahap berikutnya menjalankan kode yang
+// SAMA di dalam proses ini (Supabase membatasi function yang memanggil function lain), tetap dengan
+// Supabase Auth & PostgreSQL asli. Akun uji memakai password acak yang tidak pernah keluar dari server,
+// lalu semua data uji dihapus (termasuk sisa uji sebelumnya).
+async function purgeTestData(sql, env) {
+  const users = await sql`select id, auth_uid from lms.users where username ~ '^zt[0-9a-f]{6}[.]'`;
+  const courses = (await sql`select id from lms.courses where shortname ~ '^ZT[0-9A-F]{6}$'`).map((r) => r.id);
+  if (courses.length) {
+    const mods = (await sql`select id from lms.modules where course_id = any(${courses}::text[])`).map((r) => r.id);
+    for (const t of ['questions', 'attempts', 'submissions', 'posts', 'completions', 'exam_seen']) await sql.unsafe('delete from lms.' + t + ' where module_id = any($1::text[])', [mods]);
+    for (const t of ['modules', 'sections', 'enrolments', 'announcements']) await sql.unsafe('delete from lms.' + t + ' where course_id = any($1::text[])', [courses]);
+    await sql`delete from lms.courses where id = any(${courses}::text[])`;
+  }
+  const ids = users.map((u) => u.id);
+  if (ids.length) {
+    for (const t of ['enrolments', 'completions', 'submissions', 'attempts']) await sql.unsafe('delete from lms.' + t + ' where user_id = any($1::text[])', [ids]);
+    await sql`delete from lms.users where id = any(${ids}::text[])`;
+  }
+  await sql`delete from lms.kv where k ~ '^(fail|exam)_(zt[0-9a-f]{6}|uzt)'`;
+  const key = env.SUPABASE_SERVICE_ROLE_KEY, h = { apikey: key };
+  if (key.split('.').length === 3) h.Authorization = 'Bearer ' + key;
+  let authDeleted = 0;
+  for (const u of users) if (u.auth_uid) { const d = await fetch(env.SUPABASE_URL + '/auth/v1/admin/users/' + u.auth_uid, { method: 'DELETE', headers: h }); if (d.ok || d.status === 404) authDeleted++; }
+  return { users: ids.length, courses: courses.length, authDeleted };
+}
+async function liveSelftest(sql, env, lms, fnUrl) {
+  const FN = fnUrl || env.SUPABASE_URL + '/functions/v1/lms';
   const rnd = () => crypto.randomUUID().replace(/-/g, '');
   const tag = 'zt' + rnd().slice(0, 6);
   const log = [], times = {};
   let pass = 0, fail = 0;
   const t0all = Date.now();
+  let viaHttp = true;
   async function call(action, payload, token) {
     const t0 = Date.now();
-    const r = await fetch(FN, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action, token, payload: payload || {} }) });
-    const j = await r.json();
+    let j;
+    if (viaHttp) {
+      const r = await fetch(FN, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action, token, payload: payload || {} }) });
+      j = await r.json();
+    } else j = JSON.parse(JSON.stringify(await lms.handle(action, token, payload || {}, {})));
     (times[action] = times[action] || []).push(Date.now() - t0);
     return j;
   }
@@ -34,6 +61,7 @@ async function liveSelftest(sql, env) {
     return Array.from(new Uint8Array(d)).map((b) => ('0' + b.toString(16)).slice(-2)).join('');
   }
   const S = { pw: {}, tok: {} };
+  log.push('   sisa uji sebelumnya dibersihkan: ' + JSON.stringify(await purgeTestData(sql, env)));
 
   await step('server hidup: GET ping, POST settings, CORS preflight', async () => {
     const g = await (await fetch(FN + '?action=ping')).json();
@@ -61,6 +89,7 @@ async function liveSelftest(sql, env) {
     await bad('login', { username: tag + '.admin', password: 'salah-' + rnd() }, null, /salah/);
   });
 
+  viaHttp = false;   // selanjutnya: kode yang sama, di dalam proses ini
   await step('token: palsu ditolak, refresh berhasil, logout langsung mencabut sesi', async () => {
     await bad('boot', {}, S.tok.admin.slice(0, -4) + 'AAAA', /tidak valid/);
     const n = await ok('refresh', { refresh_token: S.refresh });
@@ -204,6 +233,7 @@ async function liveSelftest(sql, env) {
     await sql`delete from lms.kv where k like ${'fail_' + tag + '%'}`;
   });
 
+  log.push('   pembersihan akhir: ' + JSON.stringify(await purgeTestData(sql, env)));
   const stat = {};
   Object.keys(times).forEach((k) => { const a = times[k].slice().sort((x, y) => x - y); stat[k] = { n: a.length, median_ms: a[Math.floor(a.length / 2)], max_ms: a[a.length - 1] }; });
   return { pass, fail, total_ms: Date.now() - t0all, log, latency: stat };

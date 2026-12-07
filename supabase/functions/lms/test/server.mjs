@@ -23,7 +23,7 @@ const exists = await admin`select 1 from pg_database where datname = 'lmstest'`;
 if (!exists.length) await admin.unsafe('create database lmstest');
 await admin.end();
 
-const sql = postgres({ ...PG, database: 'lmstest', max: 8, prepare: false, onnotice: () => {} });
+const sql = postgres({ ...PG, database: 'lmstest', max: 6, prepare: false, onnotice: () => {} });   // sama dengan Edge Function
 await sql.unsafe('create schema if not exists auth; create table if not exists auth.sessions (id uuid primary key, user_id uuid)');
 
 const gotrue = await startGoTrue({ port: AUTH_PORT, secret: SECRET, publishable: PUB, sql, issuer: 'http://127.0.0.1:' + AUTH_PORT + '/auth/v1' });

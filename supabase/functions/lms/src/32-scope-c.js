@@ -704,7 +704,7 @@
     const ACTIONS = {
       ping: { pub: true, fn: actPing_ },
       settings: { pub: true, fn: actSettings_ },
-      login: { pub: true, w: true, fn: actLogin_ },
+      login: { pub: true, fn: actLogin_ },   // tanpa transaksi: banyak siswa masuk bersamaan tidak saling menunggu koneksi
       register: { pub: true, w: true, lock: 'global', fn: actRegister_ },
       refresh: { pub: true, fn: actRefresh_ },
       migrateStep: { pub: true, w: true, lock: 'global', fn: actMigrateStep_ },

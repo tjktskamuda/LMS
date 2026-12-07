@@ -31,16 +31,18 @@ writeFileSync(join(here, 'index.ts'), deno);
 const selftest = `// @ts-nocheck
 // UJI LANGSUNG SEMENTARA — deploy sebagai "lms-selftest", panggil sekali, lalu hapus function ini.
 import postgres from 'npm:postgres@3.4.5';
+${core.replace(/^export (const|function) /gm, '$1 ')}
 ${readFileSync(join(here, 'test', 'live-selftest.js'), 'utf8')}
 const env = Deno.env.toObject();
-const sql = postgres(env.SUPABASE_DB_URL, { max: 3, prepare: false, onnotice: () => {} });
+const sql = postgres(env.SUPABASE_DB_URL, { max: 6, prepare: false, onnotice: () => {} });
+const lms = createLms({ sql, env, fetch: globalThis.fetch });
 let running = false;
 Deno.serve(async (req) => {
   const cors = { 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json' };
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...cors, 'Access-Control-Allow-Headers': 'content-type' } });
   if (running) return new Response(JSON.stringify({ ok: false, error: 'sedang berjalan' }), { headers: cors });
   running = true;
-  try { return new Response(JSON.stringify({ ok: true, data: await liveSelftest(sql, env) }, null, 1), { headers: cors }); }
+  try { return new Response(JSON.stringify({ ok: true, data: await liveSelftest(sql, env, lms) }, null, 1), { headers: cors }); }
   catch (e) { return new Response(JSON.stringify({ ok: false, error: String(e && e.stack || e) }), { headers: cors }); }
   finally { running = false; }
 });

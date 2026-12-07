@@ -89,6 +89,9 @@ with sync_playwright() as pw:
         if expect_ok:
             page.wait_for_function('window.LMS && window.LMS.S.user && window.LMS.S.user.id', timeout=20000)
             page.wait_for_selector('#view', timeout=20000)
+            page.wait_for_function('location.hash.indexOf("#/dashboard") === 0 || location.hash.indexOf("#/attempt/") === 0', timeout=20000)
+            page.wait_for_function('!document.querySelector("#view .skel")', timeout=20000)
+            page.wait_for_timeout(300)
 
     def toasts(page):
         return page.eval_on_selector_all('#toasts .toast', 'els => els.map(e => e.className + " " + e.textContent)')

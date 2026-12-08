@@ -304,6 +304,113 @@ with sync_playwright() as pw:
         no_errors(page, 'nilai saja guru')
         ctx.close()
 
+    @test('ekspor nilai: Excel (.xlsx) & CSV — buku nilai, hasil kuis, kiriman tugas, pengguna')
+    def _():
+        import openpyxl, csv, io, os, subprocess, tempfile
+        out = tempfile.mkdtemp(prefix='ekspor-')
+        # data: siswa bernama seperti rumus + NISN nol di depan; nilai kuis 100 & 50; tugas dinilai 87,5
+        api('saveUser', {'username': 'siswa9', 'password': 'siswa123', 'name': '=SUM(1,1) Uji', 'role': 'student', 'kelas': 'X TJKT 1', 'nisn': '0012345'}, A)
+        api('enrolUsers', {'course_id': C['id'], 'kelas': 'X TJKT 1'}, G)
+        QX = api('saveModule', {'type': 'quiz', 'course_id': C['id'], 'section_id': SECS[1]['id'], 'title': 'Kuis Ekspor', 'config': {'time_limit': 20, 'attempts': 0}, 'max_grade': 100}, G)['id']
+        api('importQuestions', {'module_id': QX, 'questions': [{'type': 'tf', 'text': 'Satu', 'answer': True}, {'type': 'tf', 'text': 'Dua', 'answer': False}]}, G)
+        for who, right in (('siswa9', 2), ('siswa3', 1)):
+            T_ = tok(who, 'siswa123')
+            st = api('startAttempt', {'id': QX, 'session': 'e'}, T_)
+            ans = {q['id']: ((q['text'] == 'Satu') if k < right else (q['text'] != 'Satu')) for k, q in enumerate(sorted(st['questions'], key=lambda q: q['text'] != 'Satu'))}
+            api('finishAttempt', {'id': st['attempt']['id'], 'session': 'e', 'answers': ans}, T_)
+        api('submitAssign', {'id': AS, 'text': 'jawaban tugas'}, tok('siswa9', 'siswa123'))
+        s9 = [u for u in api('users', {}, A) if u['username'] == 'siswa9'][0]
+        api('grade', {'module_id': AS, 'user_id': s9['id'], 'grade': 87.5, 'feedback': 'Bagus'}, G)
+
+        def grab(page, btn, label):
+            page.click(btn)
+            page.wait_for_selector('.menu [role=menuitem]', timeout=5000)
+            assert 'Ekspor sebagai' in page.inner_text('.menu')
+            with page.expect_download(timeout=15000) as dl:
+                page.click('.menu [role=menuitem]:has-text("%s")' % label)
+            f = os.path.join(out, dl.value.suggested_filename)
+            dl.value.save_as(f)
+            return f
+        def sheet(f):
+            wb = openpyxl.load_workbook(f)
+            assert wb.sheetnames and len(wb.sheetnames) == 1, wb.sheetnames
+            return wb[wb.sheetnames[0]]
+        def find_row(ws, name):
+            for row in ws.iter_rows(min_row=4):
+                if row[0].value == name: return row
+            raise AssertionError('baris %s tidak ada' % name)
+        def lo_csv(f):   # buka dengan LibreOffice (seperti aplikasi spreadsheet sungguhan) → CSV
+            r = subprocess.run(['soffice', '--headless', '--convert-to', 'csv', '--outdir', out, f], capture_output=True, text=True, timeout=120)
+            c = os.path.join(out, os.path.basename(f)[:-5] + '.csv')
+            assert os.path.exists(c), r.stderr[-300:]
+            return open(c, encoding='utf-8', errors='replace').read()
+
+        ctx, page = new_page()
+        login(page, 'guru', 'guru123')
+        # 1) Buku nilai
+        visit(page, '/course/' + C['id'] + '/grades')
+        page.wait_for_selector('[data-act=gbExport]', timeout=10000)
+        assert 'Ekspor CSV' not in page.inner_text('#view')
+        fx = grab(page, '[data-act=gbExport]', 'Excel (.xlsx)')
+        assert fx.endswith('nilai-KKA.xlsx'), fx
+        ws = sheet(fx)
+        assert ws.title == 'Buku Nilai'
+        assert str(ws['A1'].value).startswith('Buku Nilai — Koding dan KA') and ws['A1'].font.b
+        assert 'siswa' in str(ws['A2'].value) and 'item penilaian' in str(ws['A2'].value)
+        head = [c.value for c in ws[3]]
+        assert head[:4] == ['Nama', 'Username', 'NISN', 'Kelas'] and head[-1] == 'Total (%)' and 'Kuis Ekspor (maks 100)' in head, head
+        assert ws['A3'].font.b and ws.freeze_panes == 'B4' and ws.auto_filter.ref and ws.auto_filter.ref.startswith('A3:')
+        r9 = find_row(ws, '=SUM(1,1) Uji')
+        assert r9[0].data_type == 's', 'nama tidak boleh menjadi rumus'
+        assert r9[2].value == '0012345' and r9[2].data_type == 's', 'NISN harus tetap teks dengan nol di depan: %r' % r9[2].value
+        ci = head.index('Kuis Ekspor (maks 100)'); ca = head.index('Tugas UI (maks 100)')
+        assert r9[ci].value == 100 and isinstance(r9[ci].value, (int, float)), r9[ci].value
+        assert r9[ca].value == 87.5 and isinstance(r9[ca].value, float)
+        assert isinstance(r9[len(head) - 1].value, (int, float))
+        assert find_row(ws, 'Siswa 3')[ci].value == 50
+        lo = lo_csv(fx)
+        assert '=SUM(1,1) Uji' in lo and '0012345' in lo and '87.5' in lo, lo[:400]
+        # CSV tetap seperti sebelumnya (desimal koma, aman dari rumus)
+        fc = grab(page, '[data-act=gbExport]', 'CSV (.csv)')
+        txt = open(fc, encoding='utf-8-sig').read()
+        rows = list(csv.reader(io.StringIO(txt)))
+        assert rows[0][:4] == ['Nama', 'Username', 'NISN', 'Kelas']
+        r9c = [r for r in rows if r[0].endswith('=SUM(1,1) Uji')][0]
+        assert r9c[0] == "'=SUM(1,1) Uji" and '87,5' in r9c, r9c
+        # 2) Hasil kuis
+        visit(page, '/mod/' + QX)
+        page.click('[data-act=quizTab][data-v=results]')
+        page.wait_for_selector('[data-act=resExport]', timeout=10000)
+        ws = sheet(grab(page, '[data-act=resExport]', 'Excel (.xlsx)'))
+        head = [c.value for c in ws[3]]
+        assert ws['A1'].value == 'Hasil Kuis — Kuis Ekspor' and head[0] == 'Nama' and head[-1] == 'Nilai (maks 100)', head
+        assert find_row(ws, '=SUM(1,1) Uji')[len(head) - 1].value == 100 and find_row(ws, 'Siswa 3')[len(head) - 1].value == 50
+        lo_csv(os.path.join(out, 'hasil-Kuis-Ekspor.xlsx'))
+        # 3) Kiriman tugas
+        visit(page, '/mod/' + AS)
+        page.wait_for_selector('[data-act=subExport]', timeout=10000)
+        ws = sheet(grab(page, '[data-act=subExport]', 'Excel (.xlsx)'))
+        head = [c.value for c in ws[3]]
+        r = find_row(ws, '=SUM(1,1) Uji')
+        assert ws['A1'].value == 'Kiriman Tugas — Tugas UI' and r[2].value == 'Terkirim' and r[head.index('Nilai (maks 100)')].value == 87.5 and r[head.index('Umpan balik')].value == 'Bagus'
+        no_errors(page, 'ekspor guru')
+        ctx.close()
+        # 4) Pengguna (admin)
+        ctx, page = new_page()
+        login(page, 'admin', 'admin123')
+        visit(page, '/admin/users')
+        page.wait_for_selector('[data-act=userExport]', timeout=10000)
+        fu = grab(page, '[data-act=userExport]', 'Excel (.xlsx)')
+        ws = sheet(fu)
+        head = [c.value for c in ws[3]]
+        r = find_row(ws, 'siswa9')
+        assert head[0] == 'username' and r[head.index('nisn')].value == '0012345' and r[head.index('nama')].value == '=SUM(1,1) Uji'
+        assert ws.max_row - 3 == len(api('users', {}, A)), (ws.max_row, len(api('users', {}, A)))
+        lo_csv(fu)
+        no_errors(page, 'ekspor admin')
+        ctx.close()
+        api('deleteUsers', {'ids': [s9['id']]}, A)
+
     @test('?api= : mencoba server lain di satu browser, ?api=default kembali')
     def _():
         ctx, page = new_page()

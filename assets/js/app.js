@@ -1,5 +1,5 @@
 /* ==========================================================================
-   LMS SEKOLAH — Aplikasi frontend (SPA) · versi 3.1.0
+   LMS SEKOLAH — Aplikasi frontend (SPA) · versi 3.2.0
    Di-hosting di GitHub Pages, berkomunikasi dengan backend Supabase Edge Function "lms"
    (assets/js/config.js → API_URL) melalui fetch() JSON. Database: Supabase PostgreSQL,
    login: Supabase Auth, berkas: Google Drive (lewat jembatan Apps Script).
@@ -8,7 +8,7 @@
 (function () {
 'use strict';
 window.__LMS_LOADED = true;
-const APP_VERSION = '3.1.0';
+const APP_VERSION = '3.2.0';
 const MIN_API = '2.6.0';
 const TAB_ID = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);   // identitas tab ini (mode ujian: satu perangkat/tab)
 const markReady = () => { window.__LMS_READY = true; };
@@ -908,6 +908,108 @@ function toCSV(rows) {
     return /[",;\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   }).join(',')).join('\r\n');
 }
+/* Penulis .xlsx bawaan (tanpa pustaka luar, tetap jalan tanpa internet): SpreadsheetML + ZIP tanpa kompresi.
+   Angka tetap angka (bisa dijumlah/dirata-rata di Excel), teks tetap teks (NISN 00… tidak hilang nol depannya),
+   dan isian yang diawali "=" tidak pernah menjadi rumus. */
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(u8) { let c = 0xFFFFFFFF; for (let i = 0; i < u8.length; i++) c = CRC_T[(c ^ u8[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+function zipStore(files, mime) {
+  const enc = new TextEncoder(), parts = [], central = [], d = new Date();
+  const dosT = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1), dosD = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+  let off = 0;
+  files.forEach(f => {
+    const name = enc.encode(f.name), data = typeof f.data === 'string' ? enc.encode(f.data) : f.data, crc = crc32(data);
+    const h = new DataView(new ArrayBuffer(30));
+    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(10, dosT, true); h.setUint16(12, dosD, true);
+    h.setUint32(14, crc, true); h.setUint32(18, data.length, true); h.setUint32(22, data.length, true); h.setUint16(26, name.length, true);
+    parts.push(new Uint8Array(h.buffer), name, data);
+    const c = new DataView(new ArrayBuffer(46));
+    c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true); c.setUint16(12, dosT, true); c.setUint16(14, dosD, true);
+    c.setUint32(16, crc, true); c.setUint32(20, data.length, true); c.setUint32(24, data.length, true); c.setUint16(28, name.length, true); c.setUint32(42, off, true);
+    central.push(new Uint8Array(c.buffer), name);
+    off += 30 + name.length + data.length;
+  });
+  const e = new DataView(new ArrayBuffer(22));
+  e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true);
+  e.setUint32(12, central.reduce((n, x) => n + x.length, 0), true); e.setUint32(16, off, true);
+  return new Blob(parts.concat(central, [new Uint8Array(e.buffer)]), { type: mime || 'application/zip' });
+}
+/* t: { sheet, title, info, head: [...], rows: [[...]], freezeCols } → Blob .xlsx (judul, info, baris judul kolom, data) */
+function toXlsx(t) {
+  const X = v => String(v).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const col = n => { let s = ''; n++; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; };
+  const isNum = v => typeof v === 'number' && isFinite(v);
+  const head = t.head || [], rows = t.rows || [], nCol = Math.max(1, head.length, ...rows.map(r => r.length));
+  const top = (t.title ? 1 : 0) + (t.info ? 1 : 0), hr = top + 1, last = hr + rows.length;   // baris judul kolom & baris data terakhir (1-based)
+  const sheet = (String(t.sheet || 'Lembar1').replace(/[\[\]:*?\/\\]/g, ' ').replace(/^'+|'+$/g, '').trim() || 'Lembar1').slice(0, 31);
+  const qs = "'" + sheet.replace(/'/g, "''") + "'";
+  const cell = (r, c, v, st) => {
+    if (v === null || v === undefined || v === '') return st === 1 || st === 4 ? `<c r="${col(c)}${r}" s="${st}"/>` : '';   // sel kosong tetap bergaris
+    if (isNum(v)) return `<c r="${col(c)}${r}" s="${st === 4 ? 5 : st}"><v>${v}</v></c>`;
+    const sv = String(v);
+    return `<c r="${col(c)}${r}" s="${st}" t="inlineStr"><is><t xml:space="preserve">${X(sv.length > 32000 ? sv.slice(0, 32000) + '…' : sv)}</t></is></c>`;
+  };
+  const xr = [];
+  if (t.title) xr.push(`<row r="1" ht="22" customHeight="1">${cell(1, 0, t.title, 2)}</row>`);
+  if (t.info) xr.push(`<row r="${top}">${cell(top, 0, t.info, 3)}</row>`);
+  xr.push(`<row r="${hr}">${Array.from({ length: nCol }, (_, c) => cell(hr, c, head[c], 1)).join('')}</row>`);
+  rows.forEach((r, i) => xr.push(`<row r="${hr + 1 + i}">${Array.from({ length: nCol }, (_, c) => cell(hr + 1 + i, c, r[c], 4)).join('')}</row>`));
+  const width = c => {
+    const w = s => String(s == null ? '' : isNum(s) ? fNum(s) : s).split('\n').reduce((m, x) => Math.max(m, x.length), 0);
+    const data = rows.reduce((m, r) => Math.max(m, w(r[c])), 0);
+    return Math.min(55, Math.max(8, data, Math.min(w(head[c]), 26)) + 2);
+  };
+  const fc = Math.max(0, Math.min(t.freezeCols || 0, nCol - 1)), ref = `A${hr}:${col(nCol - 1)}${Math.max(last, hr)}`;
+  const pane = fc ? `<pane xSplit="${fc}" ySplit="${hr}" topLeftCell="${col(fc)}${hr + 1}" activePane="bottomRight" state="frozen"/><selection pane="topRight"/><selection pane="bottomLeft"/><selection pane="bottomRight" activeCell="${col(fc)}${hr + 1}" sqref="${col(fc)}${hr + 1}"/>`
+    : `<pane ySplit="${hr}" topLeftCell="A${hr + 1}" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A${hr + 1}" sqref="A${hr + 1}"/>`;
+  const NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+  const sheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet ${NS}><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><dimension ref="A1:${col(nCol - 1)}${Math.max(last, hr)}"/>
+<sheetViews><sheetView workbookViewId="0">${pane}</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>
+<cols>${Array.from({ length: nCol }, (_, c) => `<col min="${c + 1}" max="${c + 1}" width="${width(c)}" customWidth="1"/>`).join('')}</cols>
+<sheetData>${xr.join('')}</sheetData>${rows.length ? `<autoFilter ref="${ref}"/>` : ''}
+<pageMargins left="0.5" right="0.5" top="0.6" bottom="0.6" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="${nCol > 7 ? 'landscape' : 'portrait'}" fitToWidth="1" fitToHeight="0"/></worksheet>`;
+  const stamp = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+  const files = [
+    { name: '[Content_Types].xml', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>` },
+    { name: '_rels/.rels', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/></Relationships>` },
+    { name: 'docProps/core.xml', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>${X(t.title || sheet)}</dc:title><dc:creator>LMS Sekolah</dc:creator><dcterms:created xsi:type="dcterms:W3CDTF">${stamp}</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">${stamp}</dcterms:modified></cp:coreProperties>` },
+    { name: 'docProps/app.xml', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>LMS Sekolah</Application></Properties>` },
+    { name: 'xl/workbook.xml', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook ${NS}><bookViews><workbookView/></bookViews><sheets><sheet name="${X(sheet)}" sheetId="1" r:id="rId1"/></sheets><definedNames>${rows.length ? `<definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">${X(qs)}!$A$${hr}:$${col(nCol - 1)}$${last}</definedName>` : ''}<definedName name="_xlnm.Print_Titles" localSheetId="0">${X(qs)}!$${hr}:$${hr}</definedName></definedNames></workbook>` },
+    { name: 'xl/_rels/workbook.xml.rels', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>` },
+    { name: 'xl/styles.xml', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="4"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="14"/><color rgb="FF1F2937"/><name val="Calibri"/><family val="2"/></font><font><i/><sz val="10"/><color rgb="FF6B7280"/><name val="Calibri"/><family val="2"/></font></fonts>
+<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF2563EB"/><bgColor indexed="64"/></patternFill></fill></fills>
+<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"><color rgb="FFD1D5DB"/></left><right style="thin"><color rgb="FFD1D5DB"/></right><top style="thin"><color rgb="FFD1D5DB"/></top><bottom style="thin"><color rgb="FFD1D5DB"/></bottom><diagonal/></border></borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="6"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf><xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="top"/></xf></cellXfs>
+<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>` },
+    { name: 'xl/worksheets/sheet1.xml', data: sheetXml }
+  ];
+  return zipStore(files, XLSX_MIME);
+}
+/* Ekspor tabel: menu "Excel (.xlsx)" / "CSV". t: { file, sheet, title, info, head, rows, freezeCols } */
+function exportTable(anchor, t) {
+  menu(anchor, [
+    { label: 'Excel (.xlsx)', icon: 'table', fn: () => saveTable(t, 'xlsx') },
+    { label: 'CSV (.csv)', icon: 'doc', fn: () => saveTable(t, 'csv') }
+  ], { header: 'Ekspor sebagai' });
+}
+function saveTable(t, fmt) {
+  if (fmt === 'csv') {
+    const cv = v => typeof v === 'number' ? String(v).replace('.', ',') : v;   // CSV: desimal koma seperti sebelumnya
+    downloadFile(t.file + '.csv', toCSV([t.head].concat(t.rows).map(r => r.map(cv))));
+  } else downloadBlob(t.file + '.xlsx', toXlsx(t));
+  if (!DEMO) toast('Berkas ' + (fmt === 'csv' ? 'CSV' : 'Excel') + ' diunduh');
+}
+const numOrBlank = v => v === undefined || v === null || v === '' || !isFinite(+v) ? '' : +v;
 function downloadFile(name, content, mime) {
   downloadBlob(name, new Blob(['\uFEFF' + content], { type: mime || 'text/csv;charset=utf-8' }));
 }
@@ -1719,17 +1821,20 @@ async function loadGradebook(d) {
   if (S.path !== path) return;
   S.gb = g;
   const pctOf = (v, max) => v === null || v === undefined ? null : v / max * 100;
-  box.innerHTML = `<section class="card glass"><div class="card-h"><h3>${ic('table')} Buku nilai</h3><div class="row"><span class="faint" style="font-size:13px">${g.students.length} siswa · ${g.items.length} item penilaian</span><button class="btn btn-tinted btn-sm" data-act="gbExport">${ic('download', 'sm')} Ekspor CSV</button></div></div>
+  box.innerHTML = `<section class="card glass"><div class="card-h"><h3>${ic('table')} Buku nilai</h3><div class="row"><span class="faint" style="font-size:13px">${g.students.length} siswa · ${g.items.length} item penilaian</span><button class="btn btn-tinted btn-sm" data-act="gbExport">${ic('download', 'sm')} Ekspor</button></div></div>
     ${g.items.length && g.students.length ? `<div class="tbl-wrap"><table class="tbl gb"><thead><tr><th class="sticky">Siswa</th>${g.items.map(it => `<th class="num"><a data-go="/mod/${it.id}" style="cursor:pointer;color:inherit" title="${esc(it.title)}">${ic(tOf(it).icon, 'xs')} ${esc(it.title.length > 22 ? it.title.slice(0, 21) + '…' : it.title)}</a><div style="font-weight:500;text-transform:none;letter-spacing:0">maks ${fNum(it.max_grade)}</div></th>`).join('')}<th class="num">Total</th></tr></thead>
     <tbody>${g.students.map(s => `<tr><td class="sticky"><div class="row" style="gap:8px">${av(s, 'xs')}<div><b style="font-size:13.5px">${esc(s.name)}</b><div class="faint" style="font-size:12px">${esc(s.kelas || '')}</div></div></div></td>${g.items.map(it => { const v = g.grades[s.id][it.id]; return `<td class="num"><span class="gcell ${gClass(pctOf(v, it.max_grade))}">${v === undefined || v === null ? '–' : fNum(v)}</span></td>`; }).join('')}<td class="num"><span class="gcell ${gClass(g.totals[s.id].pct)}">${g.totals[s.id].pct === null ? '–' : fNum(g.totals[s.id].pct) + '%'}</span></td></tr>`).join('')}</tbody></table></div>`
     : emptyHTML('table', g.items.length ? 'Belum ada siswa' : 'Belum ada item penilaian', g.items.length ? 'Daftarkan siswa terlebih dahulu.' : 'Tambahkan Tugas atau Kuis ke mata pelajaran ini.')}</section>`;
 }
-function exportGradebook() {
+function exportGradebook(b) {
   const g = S.gb;
-  const rows = [['Nama', 'Username', 'NISN', 'Kelas'].concat(g.items.map(i => i.title + ' (maks ' + i.max_grade + ')')).concat(['Total (%)'])];
-  g.students.forEach(s => rows.push([s.name, s.username, s.nisn || '', s.kelas || ''].concat(g.items.map(i => { const v = g.grades[s.id][i.id]; return v === undefined || v === null ? '' : String(v).replace('.', ','); })).concat([g.totals[s.id].pct === null ? '' : String(g.totals[s.id].pct).replace('.', ',')])));
-  downloadFile('nilai-' + g.course.shortname + '.csv', toCSV(rows));
-  if (!DEMO) toast('Berkas CSV diunduh');
+  exportTable(b, {
+    file: 'nilai-' + g.course.shortname, sheet: 'Buku Nilai', freezeCols: 1,
+    title: 'Buku Nilai — ' + (g.course.fullname || g.course.shortname),
+    info: 'Diekspor ' + fDT(Date.now()) + ' · ' + g.students.length + ' siswa · ' + g.items.length + ' item penilaian',
+    head: ['Nama', 'Username', 'NISN', 'Kelas'].concat(g.items.map(i => i.title + ' (maks ' + i.max_grade + ')')).concat(['Total (%)']),
+    rows: g.students.map(s => [s.name, s.username, s.nisn || '', s.kelas || ''].concat(g.items.map(i => numOrBlank((g.grades[s.id] || {})[i.id]))).concat([numOrBlank((g.totals[s.id] || {}).pct)]))
+  });
 }
 async function loadCourseGrades(d) {
   const box = $('#ctab'), path = S.path;
@@ -3633,7 +3738,7 @@ const A = {
       { label: 'Keluarkan dari mapel', icon: 'logout', danger: true, fn: async () => { if (await ask({ title: 'Keluarkan peserta?', message: p.name + ' tidak akan bisa lagi mengakses mata pelajaran ini.', ok: 'Keluarkan', danger: true })) { await mutate('unenrol', { course_id: cid, user_id: p.id }); toast('Peserta dikeluarkan'); loadParticipants(S.course); } } }
     ], { header: p.name });
   },
-  gbExport: () => exportGradebook(),
+  gbExport: b => exportGradebook(b),
   annNew: b => openAnnForm(null, b.dataset.course, () => { if (b.dataset.course) loadAnnouncements(S.course); else pageAdmin('announcements'); }),
   annMenu: b => {
     const a = findAnn(b.dataset.id), after = () => { if (a.course_id) loadAnnouncements(S.course); else pageAdmin('announcements'); };
@@ -3670,11 +3775,14 @@ const A = {
   subOpen: () => openSubmitForm(),
   subFilter: b => { S.subFilter = b.dataset.v; drawSubList(); },
   gradeOpen: b => openGrader(b.dataset.uid),
-  subExport: () => {
+  subExport: b => {
     const d = S.mod, m = d.module;
-    const rows = [['Nama', 'Kelas', 'Status', 'Waktu kirim', 'Terlambat', 'Nilai (maks ' + m.max_grade + ')', 'Umpan balik']];
-    d.rows.forEach(r => { const s = r.sub, sent = s && s.status === 'submitted'; rows.push([r.user.name, r.user.kelas || '', sent ? 'Terkirim' : 'Belum mengirim', sent ? fDT(s.submitted_at) : '', sent && m.due_date && s.submitted_at > m.due_date ? 'Ya' : '', s && s.grade !== null ? String(s.grade).replace('.', ',') : '', s ? plain(s.feedback) : '']); });
-    downloadFile('kiriman-' + m.title.replace(/[^\w]+/g, '-').slice(0, 40) + '.csv', toCSV(rows));
+    exportTable(b, {
+      file: 'kiriman-' + m.title.replace(/[^\w]+/g, '-').slice(0, 40), sheet: 'Kiriman', freezeCols: 1,
+      title: 'Kiriman Tugas — ' + m.title, info: (d.course ? d.course.fullname + ' · ' : '') + 'Diekspor ' + fDT(Date.now()) + (m.due_date ? ' · Tenggat ' + fDT(m.due_date) : ''),
+      head: ['Nama', 'Kelas', 'Status', 'Waktu kirim', 'Terlambat', 'Nilai (maks ' + m.max_grade + ')', 'Umpan balik'],
+      rows: d.rows.map(r => { const s = r.sub, sent = s && s.status === 'submitted'; return [r.user.name, r.user.kelas || '', sent ? 'Terkirim' : 'Belum mengirim', sent ? fDT(s.submitted_at) : '', sent && m.due_date && s.submitted_at > m.due_date ? 'Ya' : '', s ? numOrBlank(s.grade) : '', s ? plain(s.feedback) : '']; })
+    });
   },
   quizStart: async () => {
     const d = S.mod, c = d.module.config || {};
@@ -3729,10 +3837,14 @@ const A = {
     toast('Percobaan dihapus');
     reloadModule();
   },
-  resExport: () => {
-    const d = S.mod, ex = !!d.exam, rows = [['Nama', 'Kelas', 'Mulai', 'Selesai', 'Durasi dihitung', 'Total mulai–selesai', 'Detik per soal', 'Terputus (kali)', 'Lama dijeda'].concat(ex ? ['Pelanggaran', 'Rincian pelanggaran'] : [], ['Poin', 'Nilai (maks ' + d.module.max_grade + ')'])];
-    d.attempts.filter(a => a.status === 'finished').forEach(a => rows.push([a.user.name, a.user.kelas || '', fDT(a.started_at), fDT(a.finished_at), dur(attUsed(a)), dur(attWall(a)), attPace(a) ? Math.round(attPace(a)) : '', a.pause_count || 0, a.pause_count ? dur(a.pause_ms) : ''].concat(ex ? [a.violations || 0, (a.vlog || []).filter(e => e.v).map(e => new Date(e.t).toLocaleTimeString('id-ID') + ' ' + (EXAM_LBL[e.type] || e.type)).join('; ')] : [], [a.score + '/' + a.max_score, String(a.grade).replace('.', ',')])));
-    downloadFile('hasil-' + d.module.title.replace(/[^\w]+/g, '-').slice(0, 40) + '.csv', toCSV(rows));
+  resExport: b => {
+    const d = S.mod, ex = !!d.exam;
+    exportTable(b, {
+      file: 'hasil-' + d.module.title.replace(/[^\w]+/g, '-').slice(0, 40), sheet: ex ? 'Hasil Ujian' : 'Hasil Kuis', freezeCols: 1,
+      title: (ex ? 'Hasil Ujian — ' : 'Hasil Kuis — ') + d.module.title, info: (d.course ? d.course.fullname + ' · ' : '') + 'Diekspor ' + fDT(Date.now()),
+      head: ['Nama', 'Kelas', 'Mulai', 'Selesai', 'Durasi dihitung', 'Total mulai–selesai', 'Detik per soal', 'Terputus (kali)', 'Lama dijeda'].concat(ex ? ['Pelanggaran', 'Rincian pelanggaran'] : [], ['Poin', 'Nilai (maks ' + d.module.max_grade + ')']),
+      rows: d.attempts.filter(a => a.status === 'finished').map(a => [a.user.name, a.user.kelas || '', fDT(a.started_at), fDT(a.finished_at), dur(attUsed(a)), dur(attWall(a)), attPace(a) ? Math.round(attPace(a)) : '', a.pause_count || 0, a.pause_count ? dur(a.pause_ms) : ''].concat(ex ? [a.violations || 0, (a.vlog || []).filter(e => e.v).map(e => new Date(e.t).toLocaleTimeString('id-ID') + ' ' + (EXAM_LBL[e.type] || e.type)).join('; ')] : [], [a.score + '/' + a.max_score, numOrBlank(a.grade)]))
+    });
   },
   pick: b => {
     const A_ = S.att, q = A_.d.questions.find(x => x.id === b.dataset.q);
@@ -3816,10 +3928,13 @@ const A = {
   },
   userNew: () => openUserForm(null),
   userImport: () => openImportStudents({ mode: 'admin' }),
-  userExport: () => {
-    const rows = [['username', 'nama', 'peran', 'kelas', 'nisn', 'email', 'status', 'login_terakhir']];
-    (S.auList || S.adminUsers || []).forEach(u => rows.push([u.username, u.name, ROLE[u.role], u.kelas, u.nisn, u.email, u.status === 'suspended' ? 'nonaktif' : 'aktif', u.last_login ? fDT(u.last_login) : '']));
-    downloadFile('pengguna.csv', toCSV(rows));
+  userExport: b => {
+    const list = S.auList || S.adminUsers || [];
+    exportTable(b, {
+      file: 'pengguna', sheet: 'Pengguna', freezeCols: 1, title: 'Daftar Pengguna LMS', info: 'Diekspor ' + fDT(Date.now()) + ' · ' + list.length + ' akun',
+      head: ['username', 'nama', 'peran', 'kelas', 'nisn', 'email', 'status', 'login_terakhir'],
+      rows: list.map(u => [u.username, u.name, ROLE[u.role], u.kelas || '', u.nisn || '', u.email || '', u.status === 'suspended' ? 'nonaktif' : 'aktif', u.last_login ? fDT(u.last_login) : ''])
+    });
   },
   userMenu: b => {
     const u = S.adminUsers.find(x => x.id === b.dataset.id);

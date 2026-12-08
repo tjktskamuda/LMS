@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="assets/css/app.css?v=3.1.0">
+  <link rel="stylesheet" href="assets/css/app.css?v=3.2.0">
   <script>
     (function () {
       var p = {}; try { p = JSON.parse(localStorage.getItem('lms_pref') || '{}') || {}; } catch (e) {}
@@ -179,7 +179,7 @@
   </main>
   <div class="toast-lite glass thick" id="toast" role="status"></div>
 
-  <script src="assets/js/glass.js?v=3.1.0"></script>
+  <script src="assets/js/glass.js?v=3.2.0"></script>
   <script>
     (function () {   // kaca optik (sama dengan aplikasi)
       var G = window.GlassGL, p = {}; if (!G) return;
@@ -189,7 +189,7 @@
       G.config({ mode: pal.mode, colors: pal.colors, dark: dark, motion: false, enabled: (p.v || 0) < 2 || (p.glass !== false && !p.reduce) });
     })();
   </script>
-  <script src="assets/js/config.js?v=3.1.0"></script>
+  <script src="assets/js/config.js?v=3.2.0"></script>
   <script>
   (function () {
     'use strict';
@@ -207,7 +207,7 @@
     }
     function loader(path, meta, check) {
       var st = { text: null };
-      fetch(path + '?v=3.1.0', { cache: 'no-cache' }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); }).then(function (t) {
+      fetch(path + '?v=3.2.0', { cache: 'no-cache' }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); }).then(function (t) {
         st.text = t.replace(/\s+$/, '');
         var lines = st.text.split('\n'), m = st.text.match(/VERSION(?:\s*=|:)\s*'([\d.]+)'/);
         $(meta).textContent = lines.length.toLocaleString('id-ID') + ' baris · ' + Math.round(st.text.length / 1024) + ' KB · versi ' + (m ? m[1] : '?');

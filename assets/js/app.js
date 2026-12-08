@@ -1,5 +1,5 @@
 /* ==========================================================================
-   LMS SEKOLAH — Aplikasi frontend (SPA) · versi 3.2.0
+   LMS SEKOLAH — Aplikasi frontend (SPA) · versi 3.3.0
    Di-hosting di GitHub Pages, berkomunikasi dengan backend Supabase Edge Function "lms"
    (assets/js/config.js → API_URL) melalui fetch() JSON. Database: Supabase PostgreSQL,
    login: Supabase Auth, berkas: Google Drive (lewat jembatan Apps Script).
@@ -8,7 +8,7 @@
 (function () {
 'use strict';
 window.__LMS_LOADED = true;
-const APP_VERSION = '3.2.0';
+const APP_VERSION = '3.3.0';
 const MIN_API = '2.6.0';
 const TAB_ID = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);   // identitas tab ini (mode ujian: satu perangkat/tab)
 const markReady = () => { window.__LMS_READY = true; };
@@ -1569,7 +1569,7 @@ function sectionHTML(s, d, edit, col) {
   const mods = s.modules, isT = d.role === 'teacher', track = mods.filter(m => m.type !== 'label'), done = track.filter(m => m.done).length;
   return `<section class="section glass ${col[s.id] ? 'collapsed' : ''} ${!s.visible ? 'dim' : ''}" id="sec-${s.id}">
     <div class="sec-h" data-act="toggleSec" data-id="${s.id}"><span class="chev">${ic('down')}</span><h3>${esc(s.title)}</h3>
-      ${!s.visible ? `<span class="chip">${ic('eyeoff')} Tersembunyi</span>` : ''}
+      ${isT ? visChip(s) : ''}
       ${!isT && track.length ? `<span class="sp">${done}/${track.length}</span>` : ''}
       ${edit ? `<div class="edit-tools"><button class="btn" data-act="secMenu" data-id="${s.id}" aria-label="Opsi topik">${ic('more')}</button></div>` : ''}
     </div>
@@ -1610,13 +1610,90 @@ function modStatus(m, d) {
   return `<button class="done-btn ${m.done ? 'on' : ''}" data-act="toggleDone" data-id="${m.id}" title="${m.done ? 'Selesai — ketuk untuk membatalkan' : 'Tandai selesai'}" aria-label="Tandai selesai">${ic('check')}</button>`;
 }
 function modRow(m, d, edit) {
-  const tools = edit ? `<div class="edit-tools"><button class="btn" data-act="modEye" data-id="${m.id}" title="${m.visible ? 'Sembunyikan' : 'Tampilkan'}">${ic(m.visible ? 'eye' : 'eyeoff', 'sm')}</button><button class="btn" data-act="modMenu" data-id="${m.id}" aria-label="Opsi">${ic('more')}</button></div>` : '';
+  const vm = visMode(m);
+  const tools = edit ? `<div class="edit-tools"><button class="btn" data-act="modEye" data-id="${m.id}" title="${vm === 'all' ? 'Sembunyikan dari semua siswa' : vm === 'none' ? 'Tampilkan' : esc(visLabel(m)) + ' — ketuk untuk menyembunyikan dari semua'}">${ic(vm === 'all' ? 'eye' : vm === 'none' ? 'eyeoff' : 'users', 'sm')}</button><button class="btn" data-act="modMenu" data-id="${m.id}" aria-label="Opsi">${ic('more')}</button></div>` : '';
   if (m.type === 'label') return `<div class="mod-label ${!m.visible ? 'dim' : ''}" id="mod-${m.id}">${edit ? `<div class="lbl-tools">${tools}</div>` : ''}<div class="rich" ${edit ? 'style="padding-right:80px"' : ''}>${sanitize(m.intro) || '<span class="faint">(Teks kosong)</span>'}</div></div>`;
   const T = tOf(m);
   return `<div class="mod ${!m.visible ? 'dim' : ''}" data-go="/mod/${m.id}" id="mod-${m.id}">
     <span class="aicon" data-p="${T.p}">${ic(T.icon)}</span>
-    <div class="mod-main"><div class="mt">${T.name}${!m.visible ? ' · Tersembunyi' : ''}</div><div class="mn">${esc(m.title)}</div>${m.open_date || m.due_date ? `<div class="md">${modDates(m)}</div>` : ''}</div>
+    <div class="mod-main"><div class="mt">${T.name}${d.role === 'teacher' && visLabel(m) ? ' · ' + esc(visLabel(m)) : ''}</div><div class="mn">${esc(m.title)}</div>${m.open_date || m.due_date ? `<div class="md">${modDates(m)}</div>` : ''}</div>
     <div class="mod-side">${modStatus(m, d)}${tools}</div></div>`;
+}
+/* ---------------------------------------------------------------- visibilitas siswa ("Sembunyikan…") */
+function visMode(x) { return !x.visible ? 'none' : x.access ? x.access.mode : 'all'; }
+function visLabel(x, long) {
+  const m = visMode(x), n = x.access ? x.access.users.length : 0;
+  if (m === 'none') return long ? 'Tersembunyi dari siswa' : 'Tersembunyi';
+  if (m === 'only') return 'Hanya ' + n + ' siswa';
+  if (m === 'except') return 'Disembunyikan dari ' + n + ' siswa';
+  return '';
+}
+function visChip(x, long) {
+  const t = visLabel(x, long);
+  return t ? `<span class="chip ${visMode(x) === 'none' ? '' : 'purple'}" data-vis="${visMode(x)}">${ic(visMode(x) === 'none' ? 'eyeoff' : 'users')} ${esc(t)}</span>` : '';
+}
+function visMenuItem(kind, x, courseId, after) {
+  const all = visMode(x) === 'all';
+  return { label: all ? 'Sembunyikan…' : 'Atur visibilitas…', icon: all ? 'eyeoff' : 'users', fn: () => openVisSheet(kind, x, courseId, after) };
+}
+async function openVisSheet(kind, x, courseId, after) {
+  let roster;
+  try { roster = (await api('participants', { course_id: courseId })).participants.filter(u => u.role === 'student'); } catch (e) { return; }
+  const isSec = kind === 'section', what = isSec ? 'topik' : 'aktivitas';
+  const valid = new Set(roster.map(u => u.id));
+  const picked = new Set(x.access ? x.access.users.filter(id => valid.has(id)) : []);
+  let mode = visMode(x);
+  const kelas = Array.from(new Set(roster.map(u => u.kelas).filter(Boolean))).sort();
+  const sec = !isSec && S.course && S.course.course.id === courseId ? S.course.sections.find(z => z.id === x.section_id) : null;
+  const OPTS = [
+    ['all', 'eye', 'Semua siswa dapat melihat', 'Ditampilkan untuk seluruh siswa di mapel ini.'],
+    ['none', 'eyeoff', 'Sembunyikan dari semua siswa', 'Hanya guru yang dapat melihat ' + what + ' ini.'],
+    ['only', 'user', 'Hanya siswa tertentu yang dapat melihat', 'Pilih siswa di bawah; siswa lain tidak melihatnya sama sekali.'],
+    ['except', 'users', 'Sembunyikan dari siswa tertentu', 'Semua siswa dapat melihat, kecuali yang dipilih di bawah.']
+  ];
+  const sh = sheet({
+    title: 'Siapa yang dapat melihat?', ok: 'Simpan', size: 'lg',
+    body: `<div class="form">
+      <div class="faint" style="font-size:14px;margin:-4px 2px 2px">${esc(x.title)}${isSec ? ' · berlaku untuk semua aktivitas di topik ini' : ''}</div>
+      <div class="vis-opts">${OPTS.map(o => `<button type="button" class="vis-opt" data-mode="${o[0]}" ${(o[0] === 'only' || o[0] === 'except') && !roster.length ? 'disabled' : ''}><span class="ck">${ic('check')}</span><span class="vis-ic">${ic(o[1])}</span><span class="grow" style="min-width:0"><b>${o[2]}</b><span class="faint">${o[3]}</span></span></button>`).join('')}</div>
+      ${!roster.length ? '<div class="faint" style="font-size:13px">Belum ada siswa di mapel ini, jadi pilihan per siswa belum tersedia.</div>' : ''}
+      ${sec && visMode(sec) !== 'all' ? `<div class="pick-note">${ic('info')}<div>Topik "<b>${esc(sec.title)}</b>" juga diatur: <b>${esc(visLabel(sec, true))}</b>. Siswa hanya melihat aktivitas ini bila lolos kedua pengaturan.</div></div>` : ''}
+      <div class="vis-pick" id="visPick" hidden>
+        <div class="lbl" id="visPickLbl" style="margin-left:2px"></div>
+        <div class="row" style="flex-wrap:wrap;gap:8px"><div class="inp-ic grow" style="min-width:180px">${ic('search', 'sm')}<input class="input sm" id="visQ" placeholder="Cari nama atau username…"></div>${kelas.length > 1 ? `<select class="input sm" id="visKelas" style="width:auto"><option value="">Semua kelas</option>${kelas.map(k => `<option>${esc(k)}</option>`).join('')}</select>` : ''}</div>
+        <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:4px;margin:8px 2px 2px"><span class="faint" style="font-size:13px" id="visCount"></span><span class="row" style="gap:2px"><button type="button" class="btn btn-plain btn-sm" id="visAll">Pilih semua yang tampil</button><button type="button" class="btn btn-plain btn-sm" id="visClear">Kosongkan</button></span></div>
+        <div class="list" id="visList" style="max-height:42vh;overflow:auto;margin:0 -6px"></div>
+      </div></div>`,
+    onOk: async () => {
+      if ((mode === 'only' || mode === 'except') && !picked.size) { shakeIt($('#visPick', sh.el)); throw new Error('Pilih minimal satu siswa.'); }
+      const r = await mutate('setAccess', { kind, id: x.id, mode, users: mode === 'only' || mode === 'except' ? Array.from(picked) : [] });
+      const n = r.access ? r.access.users.length : 0;
+      toast(mode === 'all' ? 'Ditampilkan untuk semua siswa' : mode === 'none' ? 'Disembunyikan dari semua siswa' : mode === 'only' ? 'Hanya ' + n + ' siswa yang dapat melihat' : 'Disembunyikan dari ' + n + ' siswa');
+      if (after) await after();
+    }
+  });
+  const shown = () => {
+    const q = ($('#visQ', sh.el).value || '').toLowerCase(), k = $('#visKelas', sh.el) ? $('#visKelas', sh.el).value : '';
+    return roster.filter(u => (!k || u.kelas === k) && (!q || (u.name + ' ' + (u.username || '') + ' ' + (u.kelas || '')).toLowerCase().indexOf(q) >= 0));
+  };
+  const draw = () => {
+    $$('.vis-opt', sh.el).forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
+    const per = mode === 'only' || mode === 'except';
+    $('#visPick', sh.el).hidden = !per;
+    if (!per) return;
+    $('#visPickLbl', sh.el).textContent = mode === 'only' ? 'Pilih siswa yang DAPAT melihat' : 'Pilih siswa yang TIDAK dapat melihat';
+    const list = shown();
+    $('#visCount', sh.el).textContent = picked.size + ' dari ' + roster.length + ' siswa dipilih';
+    $('#visList', sh.el).innerHTML = list.length ? list.map(u => `<div class="li click ${picked.has(u.id) ? 'on' : ''}" data-pick="${u.id}"><span class="ck sq ${picked.has(u.id) ? 'on' : ''}">${ic('check')}</span>${av(u, 'sm')}<div class="grow" style="min-width:0"><div class="lt ellipsis">${esc(u.name)}</div><div class="ls">${u.username ? '@' + esc(u.username) : ''}${u.kelas ? ' · ' + esc(u.kelas) : ''}</div></div></div>`).join('')
+      : '<div class="faint" style="padding:14px;font-size:14px">Tidak ada siswa yang cocok.</div>';
+  };
+  draw();
+  $('.vis-opts', sh.el).addEventListener('click', e => { const b = e.target.closest('.vis-opt'); if (!b || b.disabled) return; mode = b.dataset.mode; draw(); });
+  $('#visQ', sh.el).addEventListener('input', debounce(draw, 120));
+  if ($('#visKelas', sh.el)) $('#visKelas', sh.el).addEventListener('change', draw);
+  $('#visList', sh.el).addEventListener('click', e => { const li = e.target.closest('[data-pick]'); if (!li) return; const id = li.dataset.pick; if (picked.has(id)) picked.delete(id); else picked.add(id); draw(); });
+  $('#visAll', sh.el).addEventListener('click', () => { shown().forEach(u => picked.add(u.id)); draw(); });
+  $('#visClear', sh.el).addEventListener('click', () => { picked.clear(); draw(); });
 }
 function findMod(id) { for (const s of S.course.sections) { const m = s.modules.find(x => x.id === id); if (m) return m; } return null; }
 async function reloadCourse() {
@@ -1822,8 +1899,8 @@ async function loadGradebook(d) {
   S.gb = g;
   const pctOf = (v, max) => v === null || v === undefined ? null : v / max * 100;
   box.innerHTML = `<section class="card glass"><div class="card-h"><h3>${ic('table')} Buku nilai</h3><div class="row"><span class="faint" style="font-size:13px">${g.students.length} siswa · ${g.items.length} item penilaian</span><button class="btn btn-tinted btn-sm" data-act="gbExport">${ic('download', 'sm')} Ekspor</button></div></div>
-    ${g.items.length && g.students.length ? `<div class="tbl-wrap"><table class="tbl gb"><thead><tr><th class="sticky">Siswa</th>${g.items.map(it => `<th class="num"><a data-go="/mod/${it.id}" style="cursor:pointer;color:inherit" title="${esc(it.title)}">${ic(tOf(it).icon, 'xs')} ${esc(it.title.length > 22 ? it.title.slice(0, 21) + '…' : it.title)}</a><div style="font-weight:500;text-transform:none;letter-spacing:0">maks ${fNum(it.max_grade)}</div></th>`).join('')}<th class="num">Total</th></tr></thead>
-    <tbody>${g.students.map(s => `<tr><td class="sticky"><div class="row" style="gap:8px">${av(s, 'xs')}<div><b style="font-size:13.5px">${esc(s.name)}</b><div class="faint" style="font-size:12px">${esc(s.kelas || '')}</div></div></div></td>${g.items.map(it => { const v = g.grades[s.id][it.id]; return `<td class="num"><span class="gcell ${gClass(pctOf(v, it.max_grade))}">${v === undefined || v === null ? '–' : fNum(v)}</span></td>`; }).join('')}<td class="num"><span class="gcell ${gClass(g.totals[s.id].pct)}">${g.totals[s.id].pct === null ? '–' : fNum(g.totals[s.id].pct) + '%'}</span></td></tr>`).join('')}</tbody></table></div>`
+    ${g.items.length && g.students.length ? `<div class="tbl-wrap"><table class="tbl gb"><thead><tr><th class="sticky">Siswa</th>${g.items.map(it => `<th class="num"><a data-go="/mod/${it.id}" style="cursor:pointer;color:inherit" title="${esc(it.title)}">${ic(tOf(it).icon, 'xs')} ${esc(it.title.length > 22 ? it.title.slice(0, 21) + '…' : it.title)}</a><div style="font-weight:500;text-transform:none;letter-spacing:0">maks ${fNum(it.max_grade)}${it.na ? ` · <span title="Tidak ditampilkan untuk ${it.na.length} siswa">${ic('users', 'xs')} ${g.students.length - it.na.length}</span>` : ''}</div></th>`).join('')}<th class="num">Total</th></tr></thead>
+    <tbody>${g.students.map(s => `<tr><td class="sticky"><div class="row" style="gap:8px">${av(s, 'xs')}<div><b style="font-size:13.5px">${esc(s.name)}</b><div class="faint" style="font-size:12px">${esc(s.kelas || '')}</div></div></div></td>${g.items.map(it => { const v = g.grades[s.id][it.id], na = it.na && it.na.indexOf(s.id) >= 0; return v === undefined || v === null ? (na ? `<td class="num"><span class="gcell na" title="Tidak ditampilkan untuk siswa ini">${ic('eyeoff', 'xs')}</span></td>` : `<td class="num"><span class="gcell">–</span></td>`) : `<td class="num"><span class="gcell ${gClass(pctOf(v, it.max_grade))}">${fNum(v)}</span></td>`; }).join('')}<td class="num"><span class="gcell ${gClass(g.totals[s.id].pct)}">${g.totals[s.id].pct === null ? '–' : fNum(g.totals[s.id].pct) + '%'}</span></td></tr>`).join('')}</tbody></table></div>`
     : emptyHTML('table', g.items.length ? 'Belum ada siswa' : 'Belum ada item penilaian', g.items.length ? 'Daftarkan siswa terlebih dahulu.' : 'Tambahkan Tugas atau Kuis ke mata pelajaran ini.')}</section>`;
 }
 function exportGradebook(b) {
@@ -1912,7 +1989,7 @@ function renderModule(d, sub, anim) {
   setChrome({ title: m.title, back: '/course/' + d.course.id });
   const status = [];
   if (!isT && d.done) status.push(`<span class="chip green">${ic('check')} Selesai</span>`);
-  if (!m.visible) status.push(`<span class="chip">${ic('eyeoff')} Tersembunyi dari siswa</span>`);
+  if (isT && visLabel(m)) status.push(visChip(m, true));
   const dates = [];
   if (m.open_date) dates.push(`<span>${m.type === 'quiz' ? 'Dibuka' : 'Dibuka'}: <b>${fDT(m.open_date)}</b></span>`);
   if (m.due_date) dates.push(`<span>${m.type === 'quiz' ? 'Ditutup' : 'Batas waktu'}: <b>${fDT(m.due_date)}</b></span>`);
@@ -3695,7 +3772,7 @@ const A = {
   addSection: () => openSectionForm(null),
   secMenu: b => {
     const s = S.course.sections.find(x => x.id === b.dataset.id), first = S.course.sections[0] && S.course.sections[0].id === s.id;
-    const items = [{ label: 'Edit topik', icon: 'edit', fn: () => openSectionForm(s) }, { label: s.visible ? 'Sembunyikan' : 'Tampilkan', icon: s.visible ? 'eyeoff' : 'eye', fn: async () => { await mutate('toggleSection', { id: s.id }); toast(s.visible ? 'Topik disembunyikan' : 'Topik ditampilkan'); reloadCourse(); } }];
+    const items = [{ label: 'Edit topik', icon: 'edit', fn: () => openSectionForm(s) }, visMenuItem('section', s, S.course.course.id, reloadCourse)];
     if (!first) items.push({ label: 'Pindah ke atas', icon: 'arrowup', fn: async () => { await mutate('moveSection', { id: s.id, dir: -1 }); reloadCourse(); } }, { label: 'Pindah ke bawah', icon: 'arrowdown', fn: async () => { await mutate('moveSection', { id: s.id, dir: 1 }); reloadCourse(); } }, '-', { label: 'Hapus topik', icon: 'trash', danger: true, fn: async () => { if (await ask({ title: 'Hapus topik?', message: `"${s.title}" beserta ${s.modules.length} aktivitas di dalamnya akan dihapus permanen.`, ok: 'Hapus', danger: true, icon: 'trash' })) { await mutate('deleteSection', { id: s.id }); toast('Topik dihapus'); reloadCourse(); } } });
     menu(b, items);
   },
@@ -3708,7 +3785,7 @@ const A = {
       { label: 'Duplikat', icon: 'copy', fn: () => modOp('duplicateModule', id, 'Aktivitas diduplikat') },
       { label: 'Pindah ke atas', icon: 'arrowup', fn: () => modOp('moveModule', id, null, { dir: -1 }) },
       { label: 'Pindah ke bawah', icon: 'arrowdown', fn: () => modOp('moveModule', id, null, { dir: 1 }) },
-      { label: m.visible ? 'Sembunyikan' : 'Tampilkan', icon: m.visible ? 'eyeoff' : 'eye', fn: () => modOp('toggleModule', id, m.visible ? 'Disembunyikan dari siswa' : 'Ditampilkan untuk siswa') },
+      visMenuItem('module', m, S.course.course.id, reloadCourse),
       '-',
       { label: 'Hapus', icon: 'trash', danger: true, fn: async () => { if (await ask({ title: 'Hapus aktivitas?', message: `"${m.title}" beserta seluruh kiriman, nilai, dan diskusinya akan dihapus permanen.`, ok: 'Hapus', danger: true, icon: 'trash' })) modOp('deleteModule', id, 'Aktivitas dihapus'); } }
     ]);
@@ -3766,7 +3843,7 @@ const A = {
     const d = S.mod, m = d.module;
     menu(b, [
       { label: 'Duplikat', icon: 'copy', fn: async () => { const r = await mutate('duplicateModule', { id: m.id }); toast('Aktivitas diduplikat'); go('/mod/' + r.id); } },
-      { label: m.visible ? 'Sembunyikan' : 'Tampilkan', icon: m.visible ? 'eyeoff' : 'eye', fn: async () => { await mutate('toggleModule', { id: m.id }); toast(m.visible ? 'Disembunyikan dari siswa' : 'Ditampilkan untuk siswa'); reloadModule(); } },
+      visMenuItem('module', m, d.course.id, reloadModule),
       '-',
       { label: 'Hapus', icon: 'trash', danger: true, fn: async () => { if (await ask({ title: 'Hapus aktivitas?', message: `"${m.title}" beserta data terkait akan dihapus permanen.`, ok: 'Hapus', danger: true, icon: 'trash' })) { await mutate('deleteModule', { id: m.id }); toast('Aktivitas dihapus'); go('/course/' + d.course.id, true); } } }
     ]);

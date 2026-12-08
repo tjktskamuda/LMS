@@ -39,8 +39,10 @@ def test(name):
             results.append((name, True, ''))
             print('  ✓ %s (%.1fs)' % (name, time.time() - t0), flush=True)
         except Exception as e:
+            import traceback
+            where = [l.strip() for l in traceback.format_exc().splitlines() if 'ui_test.py' in l or l.strip().startswith('assert')][-2:]
             results.append((name, False, str(e)))
-            print('  ✗ %s\n      %s' % (name, str(e)[:600]), flush=True)
+            print('  ✗ %s\n      %s %s\n      %s' % (name, type(e).__name__, str(e)[:600], ' | '.join(where)), flush=True)
         return fn
     return deco
 
@@ -410,6 +412,103 @@ with sync_playwright() as pw:
         no_errors(page, 'ekspor admin')
         ctx.close()
         api('deleteUsers', {'ids': [s9['id']]}, A)
+
+    @test('sembunyikan: semua / tidak ada / hanya siswa tertentu / kecuali siswa tertentu (aktivitas & topik) lewat menu')
+    def _():
+        M1 = api('saveModule', {'type': 'page', 'course_id': C['id'], 'section_id': SECS[1]['id'], 'title': 'Materi Pengayaan', 'config': {'body': '<p>khusus</p>'}}, G)['id']
+        SX = api('saveSection', {'course_id': C['id'], 'title': 'Topik Remedial'}, G)['id']
+        M2 = api('saveModule', {'type': 'page', 'course_id': C['id'], 'section_id': SX, 'title': 'Materi Remedial', 'config': {'body': '<p>remedial</p>'}}, G)['id']
+        def student_sees(u):
+            page_ = api('course', {'id': C['id']}, tok(u, 'siswa123'))
+            ids = [m['id'] for s_ in page_['sections'] for m in s_['modules']]
+            return (M1 in ids, M2 in ids, any(s_['id'] == SX for s_ in page_['sections']))
+        ctx, page = new_page()
+        login(page, 'guru', 'guru123')
+        visit(page, '/course/' + C['id'])
+        if not page.is_checked('#editSw'):
+            page.locator('#editSw').evaluate('e => { e.checked = true; e.dispatchEvent(new Event("change", { bubbles: true })); }')
+        page.wait_for_selector('#mod-%s [data-act=modMenu]' % M1, timeout=8000)
+
+        def open_vis(menu_btn):
+            page.click(menu_btn)
+            page.wait_for_selector('.menu [role=menuitem]', timeout=5000)
+            page.click('.menu [role=menuitem]:has-text("Sembunyikan…"), .menu [role=menuitem]:has-text("Atur visibilitas…")')
+            page.wait_for_selector('.vis-opt[data-mode=only]', timeout=8000)
+            page.wait_for_timeout(450)
+        def save():
+            page.click('[data-ok]')
+            page.wait_for_selector('.vis-opts', state='detached', timeout=8000)
+            page.wait_for_timeout(900)
+
+        # 1) aktivitas: hanya Siswa 1
+        open_vis('#mod-%s [data-act=modMenu]' % M1)
+        assert page.is_visible('.vis-opt.on[data-mode=all]') and not page.is_visible('#visPick')
+        page.click('.vis-opt[data-mode=only]')
+        assert page.is_visible('#visPick') and 'DAPAT melihat' in page.inner_text('#visPickLbl')
+        page.click('[data-ok]'); page.wait_for_timeout(700)       # belum memilih siswa → ditolak, lembar tetap terbuka
+        assert page.is_visible('.vis-opts'), 'tanpa siswa terpilih tidak boleh tersimpan'
+        page.fill('#visQ', 'Siswa 1'); page.wait_for_timeout(300)
+        assert page.locator('#visList [data-pick]').count() == 1
+        page.click('#visList [data-pick]')
+        assert '1 dari' in page.inner_text('#visCount')
+        page.screenshot(path='/tmp/vis_sheet.png')
+        save()
+        assert 'hanya 1 siswa' in page.inner_text('#mod-%s' % M1).lower()
+        assert student_sees('siswa1')[0] is True and student_sees('siswa2')[0] is False
+
+        # 2) aktivitas: kecuali Siswa 1 (pilihan sebelumnya ikut terbawa)
+        open_vis('#mod-%s [data-act=modMenu]' % M1)
+        assert page.is_visible('.vis-opt.on[data-mode=only]') and '1 dari' in page.inner_text('#visCount')
+        page.click('.vis-opt[data-mode=except]')
+        assert 'TIDAK dapat melihat' in page.inner_text('#visPickLbl')
+        save()
+        assert 'disembunyikan dari 1 siswa' in page.inner_text('#mod-%s' % M1).lower()
+        assert student_sees('siswa1')[0] is False and student_sees('siswa2')[0] is True and student_sees('siswa3')[0] is True
+
+        # 3) topik: hanya Siswa 2 & Siswa 3 (pakai "Pilih semua yang tampil" setelah mencari)
+        open_vis('#sec-%s [data-act=secMenu]' % SX)
+        page.click('.vis-opt[data-mode=only]')
+        page.fill('#visQ', 'siswa'); page.wait_for_timeout(300)
+        page.click('#visAll')
+        for u in ('siswa1', 'siswa4'):
+            page.click('#visList [data-pick]:has-text("@%s")' % u)
+        assert '2 dari' in page.inner_text('#visCount'), page.inner_text('#visCount')
+        save()
+        assert 'hanya 2 siswa' in page.inner_text('#sec-%s .sec-h' % SX).lower()
+        assert student_sees('siswa2')[1:] == (True, True) and student_sees('siswa1')[1:] == (False, False) and student_sees('siswa4')[1:] == (False, False)
+
+        # 4) sembunyikan dari semua, lalu 5) tampilkan untuk semua
+        open_vis('#mod-%s [data-act=modMenu]' % M1)
+        page.click('.vis-opt[data-mode=none]'); assert not page.is_visible('#visPick')
+        save()
+        assert 'tersembunyi' in page.inner_text('#mod-%s' % M1).lower()
+        assert not any(student_sees(u)[0] for u in ('siswa1', 'siswa2', 'siswa3'))
+        open_vis('#mod-%s [data-act=modMenu]' % M1)
+        page.click('.vis-opt[data-mode=all]'); save()
+        txt = page.inner_text('#mod-%s' % M1).lower()
+        assert 'tersembunyi' not in txt and 'siswa' not in txt, txt
+        assert all(student_sees(u)[0] for u in ('siswa1', 'siswa2', 'siswa3', 'siswa4'))
+
+        # 6) halaman aktivitas: menu "…" juga punya pengaturan yang sama
+        api('setAccess', {'kind': 'module', 'id': M1, 'mode': 'only', 'users': [[u for u in api('users', {}, A) if u['username'] == 'siswa2'][0]['id']]}, G)
+        visit(page, '/mod/' + M1)
+        assert 'hanya 1 siswa' in page.inner_text('#view').lower()
+        page.click('[data-act=modMoreHere]')
+        page.wait_for_selector('.menu [role=menuitem]:has-text("Atur visibilitas…")', timeout=5000)
+        page.keyboard.press('Escape'); page.wait_for_timeout(300)
+        no_errors(page, 'sembunyikan guru')
+        ctx.close()
+
+        # siswa: tidak melihat topik/aktivitas yang tidak untuknya, tanpa galat
+        ctx, page = new_page()
+        login(page, 'siswa1', 'siswa123')
+        visit(page, '/course/' + C['id'])
+        body = page.inner_text('#view')
+        assert 'Topik Remedial' not in body and 'Materi Pengayaan' not in body and 'Hanya' not in body
+        visit(page, '/mod/' + M1)
+        assert 'tidak tersedia' in page.inner_text('body').lower()
+        ctx.close()
+        api('deleteModule', {'id': M1}, G); api('deleteSection', {'id': SX}, G)
 
     @test('?api= : mencoba server lain di satu browser, ?api=default kembali')
     def _():

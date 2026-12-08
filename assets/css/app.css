@@ -531,6 +531,8 @@ table.tbl { width: 100%; border-collapse: separate; border-spacing: 0; font-size
 .tbl.gb th, .tbl.gb td, .tbl.nw th, .tbl.nw td { white-space: nowrap; }
 .tbl.gb .sticky { position: sticky; left: 0; z-index: 1; background: var(--g-bg-thick); -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); }
 .tbl.gb th.sticky { z-index: 2; }
+.gcell.na { color: var(--text-3); font-weight: 500; }
+.gcell.na .ic { width: 15px; height: 15px; vertical-align: -3px; }
 .gcell { display: inline-block; min-width: 54px; text-align: center; padding: 4px 8px; border-radius: 9px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .gcell.lo { background: color-mix(in srgb, var(--red) 14%, transparent); color: var(--red-t); }
 .gcell.mid { background: color-mix(in srgb, var(--orange) 16%, transparent); color: var(--orange-t); }
@@ -1054,3 +1056,17 @@ html.exam-on .sidebar, html.exam-on .tabbar, html.exam-on .tb-actions, html.exam
 
 /* Ujian: saat terputus, soal tidak terlihat di balik layar "Koneksi terputus" */
 html.exam-on .att-off { background: rgba(10, 14, 30, .9); -webkit-backdrop-filter: blur(40px) saturate(1.1); backdrop-filter: blur(40px) saturate(1.1); }
+
+/* Visibilitas siswa ("Sembunyikan…"): semua / tidak ada / hanya / kecuali siswa terpilih */
+.vis-opts { display: grid; gap: 8px; }
+.vis-opt { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; padding: 12px 14px; border-radius: 16px; border: 1.5px solid transparent; background: var(--fill-2); color: inherit; font: inherit; cursor: pointer; transition: background .2s, border-color .2s, transform .45s var(--spring); }
+.vis-opt:hover { background: var(--fill); }
+.vis-opt:active { transform: scale(.985); }
+.vis-opt.on { border-color: var(--tint); background: color-mix(in srgb, var(--tint) 9%, transparent); }
+.vis-opt[disabled] { opacity: .45; cursor: not-allowed; }
+.vis-opt b { display: block; font-size: 15px; font-weight: 650; }
+.vis-opt .faint { display: block; font-size: 13px; margin-top: 2px; line-height: 1.35; }
+.vis-ic { width: 36px; height: 36px; border-radius: 11px; flex: none; display: grid; place-items: center; background: var(--fill); color: var(--text-2); }
+.vis-opt.on .vis-ic { background: var(--tint); color: #fff; }
+.vis-ic .ic { width: 19px; height: 19px; }
+.vis-pick { margin-top: 6px; }

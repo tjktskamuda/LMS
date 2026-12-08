@@ -46,8 +46,8 @@ const SCHEMA = {
   Categories:    ['id', 'name', 'description', 'sort'],
   Courses:       ['id', 'category_id', 'fullname', 'shortname', 'summary', 'enrol_key', 'cover', 'visible', 'start_date', 'end_date', 'created_by', 'created_at'],
   Enrolments:    ['id', 'course_id', 'user_id', 'role', 'created_at'],
-  Sections:      ['id', 'course_id', 'title', 'summary', 'sort', 'visible'],
-  Modules:       ['id', 'course_id', 'section_id', 'type', 'title', 'intro', 'config', 'sort', 'visible', 'open_date', 'due_date', 'max_grade', 'created_at'],
+  Sections:      ['id', 'course_id', 'title', 'summary', 'sort', 'visible', 'access'],
+  Modules:       ['id', 'course_id', 'section_id', 'type', 'title', 'intro', 'config', 'sort', 'visible', 'open_date', 'due_date', 'max_grade', 'created_at', 'access'],
   Questions:     ['id', 'module_id', 'type', 'text', 'options', 'answer', 'points', 'sort'],
   Attempts:      ['id', 'module_id', 'user_id', 'started_at', 'finished_at', 'layout', 'answers', 'score', 'max_score', 'grade', 'status', 'preview',
                   'time_used', 'last_seen', 'saved_at', 'pause_count', 'pause_ms', 'left_at',
@@ -403,16 +403,22 @@ function publicUser_(u) {
   };
 }
 function catOut_(c) { return { id: c.id, name: c.name, description: c.description, sort: num_(c.sort) }; }
-function secOut_(s) { return { id: s.id, title: s.title, summary: s.summary, sort: num_(s.sort), visible: bool_(s.visible) }; }
+function secOut_(s, isT) {
+  const o = { id: s.id, title: s.title, summary: s.summary, sort: num_(s.sort), visible: bool_(s.visible) };
+  if (isT) o.access = access_(s.access);   // daftar siswa hanya untuk guru
+  return o;
+}
 function modOut_(m, full, isT) {
   const cfg = json_(m.config, {});
   if (!full && m.type === 'page') delete cfg.body;
   if (cfg.exam_token) { cfg.has_token = true; if (!isT) delete cfg.exam_token; }   // token ujian tidak pernah dikirim ke siswa
-  return {
+  const o = {
     id: m.id, course_id: m.course_id, section_id: m.section_id, type: m.type, title: m.title,
     intro: (full || m.type === 'label') ? m.intro : '', config: cfg, sort: num_(m.sort), visible: bool_(m.visible),
     open_date: num_(m.open_date), due_date: num_(m.due_date), max_grade: num_(m.max_grade, 100), created_at: num_(m.created_at)
   };
+  if (isT) o.access = access_(m.access);   // daftar siswa hanya untuk guru
+  return o;
 }
 function courseOut_(c, isTeacher) {
   const o = {
@@ -499,13 +505,30 @@ function requireCourse_(u, courseId, needTeacher) {
   if (needTeacher && a.role !== 'teacher') fail_('Hanya guru mata pelajaran yang dapat melakukan ini.');
   return a;
 }
-function sectionVis_() { const o = {}; DB.all('Sections').forEach(function (s) { o[s.id] = bool_(s.visible); }); return o; }
-function visibleForStudent_(m, secVis) { return bool_(m.visible) && secVis[m.section_id] !== false; }
+/* Visibilitas per siswa: access null, { mode: 'only', users } atau { mode: 'except', users } */
+function access_(v) {
+  const a = json_(v, null);
+  if (!a || (a.mode !== 'only' && a.mode !== 'except') || !Array.isArray(a.users)) return null;
+  return { mode: a.mode, users: a.users.map(String) };
+}
+function accessOk_(v, uid) {
+  const a = access_(v);
+  if (!a) return true;
+  const inList = a.users.indexOf(String(uid)) >= 0;
+  return a.mode === 'only' ? inList : !inList;
+}
+function secVisible_(s, uid) { return bool_(s.visible) && accessOk_(s.access, uid); }
+function sectionVis_(uid) { const o = {}; DB.all('Sections').forEach(function (s) { o[s.id] = secVisible_(s, uid); }); return o; }
+function visibleForStudent_(m, secVis, uid) { return bool_(m.visible) && accessOk_(m.access, uid) && secVis[m.section_id] !== false; }
+function audience_(m, sec) {
+  sec = sec || DB.get('Sections', m.section_id);
+  return function (uid) { return accessOk_(m.access, uid) && (!sec || accessOk_(sec.access, uid)); };
+}
 function moduleAccess_(u, moduleId, needTeacher) {
   const m = DB.get('Modules', moduleId);
   if (!m) fail_('Aktivitas tidak ditemukan.');
   const a = requireCourse_(u, m.course_id, needTeacher);
-  if (a.role !== 'teacher' && !visibleForStudent_(m, sectionVis_())) fail_('Aktivitas ini sedang tidak tersedia.');
+  if (a.role !== 'teacher' && !visibleForStudent_(m, sectionVis_(u.id), u.id)) fail_('Aktivitas ini sedang tidak tersedia.');
   a.module = m;
   return a;
 }
@@ -585,7 +608,7 @@ function courseStatsCtx_(u, roles) {
       if (t) (teachers[e.course_id] = teachers[e.course_id] || []).push({ id: t.id, name: t.name, color: t.color });
     } else if (users[e.user_id]) studentCount[e.course_id] = (studentCount[e.course_id] || 0) + 1;
   });
-  const secVis = sectionVis_();
+  const secVis = sectionVis_(u.id);
   const mods = DB.all('Modules').filter(function (m) { return roles[m.course_id]; });
   const modById = mapBy_(mods, 'id');
   const compl = completionSet_(u.id);
@@ -594,11 +617,11 @@ function courseStatsCtx_(u, roles) {
     const m = modById[s.module_id];
     if (m && roles[m.course_id] === 'teacher' && s.status === 'submitted' && s.grade === '') toGrade[m.course_id] = (toGrade[m.course_id] || 0) + 1;
   });
-  return { teachers: teachers, studentCount: studentCount, secVis: secVis, mods: mods, compl: compl, toGrade: toGrade, users: users };
+  return { uid: u.id, teachers: teachers, studentCount: studentCount, secVis: secVis, mods: mods, compl: compl, toGrade: toGrade, users: users };
 }
 
 function progressFor_(courseId, x) {
-  const list = x.mods.filter(function (m) { return m.course_id === courseId && m.type !== 'label' && visibleForStudent_(m, x.secVis); });
+  const list = x.mods.filter(function (m) { return m.course_id === courseId && m.type !== 'label' && visibleForStudent_(m, x.secVis, x.uid); });
   const done = list.filter(function (m) { return x.compl[m.id]; }).length;
   return { done: done, total: list.length, pct: list.length ? Math.round(done / list.length * 100) : 0 };
 }
@@ -655,7 +678,7 @@ function openQuizzes_(u, roles, x, cById) {
   const now = now_(), modById = mapBy_(x.mods, 'id'), out = [];
   open.forEach(function (t) {
     const m = modById[t.module_id], c = m && cById[m.course_id];
-    if (!m || !c || roles[m.course_id] !== 'student' || !visibleForStudent_(m, x.secVis)) return;
+    if (!m || !c || roles[m.course_id] !== 'student' || !visibleForStudent_(m, x.secVis, x.uid)) return;
     const cfg = json_(m.config, {}), o = {
       id: m.id, title: m.title, course: c.fullname, pause: pauseMode_(cfg), exam: !!cfg.exam,
       answered: Object.keys(json_(t.answers, {})).length, total: json_(t.layout, []).length,
@@ -692,7 +715,7 @@ function actDashboard_(ctx) {
     if (!c || !due) return;
     const role = roles[m.course_id];
     if (role === 'student') {
-      if (!visibleForStudent_(m, x.secVis) || x.compl[m.id] || due < now - 60 * 864e5) return;
+      if (!visibleForStudent_(m, x.secVis, x.uid) || x.compl[m.id] || due < now - 60 * 864e5) return;
     } else if (due < now - 7 * 864e5) return;
     timeline.push({
       id: m.id, type: m.type, exam: isExam_(m), title: m.title, course_id: c.id, course: c.fullname, due: due, overdue: due < now, role: role,
@@ -798,10 +821,10 @@ function actCourse_(ctx, p) {
   }
   let sections = DB.where('Sections', function (s) { return s.course_id === c.id; }).sort(bySort_);
   const secVis = {};
-  sections.forEach(function (s) { secVis[s.id] = bool_(s.visible); });
-  if (!isT) sections = sections.filter(function (s) { return bool_(s.visible); });
+  sections.forEach(function (s) { secVis[s.id] = isT ? bool_(s.visible) : secVisible_(s, u.id); });
+  if (!isT) sections = sections.filter(function (s) { return secVis[s.id]; });
   let mods = DB.where('Modules', function (m) { return m.course_id === c.id; }).sort(bySort_);
-  if (!isT) mods = mods.filter(function (m) { return visibleForStudent_(m, secVis); });
+  if (!isT) mods = mods.filter(function (m) { return visibleForStudent_(m, secVis, u.id); });
   const modIds = idSet_(mods), info = {}, compl = {};
   DB.all('Completions').forEach(function (x) { if (x.user_id === u.id && modIds[x.module_id]) compl[x.module_id] = 1; });
   const modType = {};
@@ -838,7 +861,7 @@ function actCourse_(ctx, p) {
   }
   const outMods = mods.map(function (m) { const o = modOut_(m, false, isT); o.done = !!compl[m.id]; o.info = info[m.id] || null; return o; });
   out.sections = sections.map(function (s) {
-    const so = secOut_(s);
+    const so = secOut_(s, isT);
     so.modules = outMods.filter(function (m) { return m.section_id === s.id; });
     return so;
   });
@@ -1065,6 +1088,28 @@ function actMoveModule_(ctx, p) {
   return true;
 }
 
+/** "Sembunyikan…": semua siswa / tidak ada siswa / hanya siswa terpilih / semua kecuali siswa terpilih. */
+function actSetAccess_(ctx, p) {
+  const isSec = p.kind === 'section', table = isSec ? 'Sections' : 'Modules';
+  const row = DB.get(table, p.id);
+  if (!row) fail_(isSec ? 'Topik tidak ditemukan.' : 'Aktivitas tidak ditemukan.');
+  requireCourse_(ctx.user, row.course_id, true);
+  const mode = ['all', 'none', 'only', 'except'].indexOf(p.mode) >= 0 ? p.mode : fail_('Pilihan visibilitas tidak valid.');
+  let access = '';
+  if (mode === 'only' || mode === 'except') {
+    const enrolled = {};
+    DB.where('Enrolments', function (e) { return e.course_id === row.course_id && e.role === 'student'; }).forEach(function (e) { enrolled[e.user_id] = 1; });
+    const seen = {}, users = (Array.isArray(p.users) ? p.users : []).map(String).filter(function (id) {
+      if (!enrolled[id] || seen[id]) return false;
+      seen[id] = 1; return true;
+    }).slice(0, 5000);
+    if (!users.length) fail_('Pilih minimal satu siswa.');
+    access = JSON.stringify({ mode: mode, users: users });
+  }
+  DB.update(table, row.id, { visible: mode === 'none' ? '0' : '1', access: access });
+  return { visible: mode !== 'none', access: access_(access) };
+}
+
 function actToggleModule_(ctx, p) {
   const m = DB.get('Modules', p.id);
   if (!m) fail_('Aktivitas tidak ditemukan.');
@@ -1113,9 +1158,9 @@ function actModule_(ctx, p) {
   };
   const secs = DB.where('Sections', function (s) { return s.course_id === c.id; }).sort(bySort_);
   const secOrder = {}, secVis = {};
-  secs.forEach(function (s, i) { secOrder[s.id] = i; secVis[s.id] = bool_(s.visible); });
+  secs.forEach(function (s, i) { secOrder[s.id] = i; secVis[s.id] = secVisible_(s, u.id); });
   let list = DB.where('Modules', function (x) { return x.course_id === c.id && x.type !== 'label' && secOrder[x.section_id] !== undefined; });
-  if (!isT) list = list.filter(function (x) { return visibleForStudent_(x, secVis); });
+  if (!isT) list = list.filter(function (x) { return visibleForStudent_(x, secVis, u.id); });
   list.sort(function (x, y) { return (secOrder[x.section_id] - secOrder[y.section_id]) || (num_(x.sort) - num_(y.sort)); });
   const i = list.findIndex(function (x) { return x.id === m.id; });
   const nav = function (x) { return x ? { id: x.id, title: x.title, type: x.type, exam: isExam_(x) } : null; };
@@ -1124,8 +1169,8 @@ function actModule_(ctx, p) {
   out.jump = list.map(nav);
   out.done = !!DB.find('Completions', function (x) { return x.module_id === m.id && x.user_id === u.id; });
   if (!isT && ['page', 'url', 'file'].indexOf(m.type) >= 0 && !out.done) { markComplete_(m.id, u.id); out.done = true; }
-  if (m.type === 'assign') Object.assign(out, assignView_(u, m, cfg, isT, c));
-  if (m.type === 'quiz') Object.assign(out, quizView_(u, m, cfg, isT, c));
+  if (m.type === 'assign') Object.assign(out, assignView_(u, m, cfg, isT, c, sec));
+  if (m.type === 'quiz') Object.assign(out, quizView_(u, m, cfg, isT, c, sec));
   if (m.type === 'forum') Object.assign(out, forumView_(u, m, cfg, isT));
   return out;
 }
@@ -1150,7 +1195,7 @@ function assignState_(m, cfg, s) {
   return { can: true, reason: '' };
 }
 
-function assignView_(u, m, cfg, isT, c) {
+function assignView_(u, m, cfg, isT, c, sec) {
   const users = mapBy_(DB.all('Users'), 'id');
   const subs = DB.where('Submissions', function (s) { return s.module_id === m.id; });
   if (!isT) {
@@ -1158,9 +1203,9 @@ function assignView_(u, m, cfg, isT, c) {
     const st = assignState_(m, cfg, s);
     return { submission: s ? subOut_(s, users) : null, canSubmit: st.can, reason: st.reason };
   }
-  const byUser = mapBy_(subs, 'user_id');
+  const byUser = mapBy_(subs, 'user_id'), aud = audience_(m, sec);
   const rows = DB.where('Enrolments', function (e) { return e.course_id === c.id && e.role === 'student'; })
-    .map(function (e) { return users[e.user_id]; }).filter(Boolean).sort(byName_)
+    .map(function (e) { return users[e.user_id]; }).filter(function (st) { return st && (aud(st.id) || byUser[st.id]); }).sort(byName_)
     .map(function (st) { return { user: briefUser_(st), sub: byUser[st.id] ? subOut_(byUser[st.id], users) : null }; });
   return {
     rows: rows,
@@ -1271,7 +1316,7 @@ function pickQuestions_(qs, n, keepOrder) {
   return qs.filter(function (q) { return chosen[q.id]; }).map(function (q) { return q.id; });
 }
 
-function quizView_(u, m, cfg, isT, c) {
+function quizView_(u, m, cfg, isT, c, sec) {
   const qs = DB.where('Questions', function (q) { return q.module_id === m.id; });
   const pick = quizPick_(cfg, qs.length), pts = qs.map(function (q) { return num_(q.points, 1); });
   const samePts = pts.every(function (x) { return x === pts[0]; });
@@ -1290,7 +1335,7 @@ function quizView_(u, m, cfg, isT, c) {
     return Object.assign(base, {
       attempts: list,
       summary: {
-        students: DB.where('Enrolments', function (e) { return e.course_id === c.id && e.role === 'student'; }).length,
+        students: (function () { const aud = audience_(m, sec); return DB.where('Enrolments', function (e) { return e.course_id === c.id && e.role === 'student' && aud(e.user_id); }).length; })(),
         attempted: Object.keys(uniq).length, attempts: fin.length,
         average: fin.length ? round2_(fin.reduce(function (s, x) { return s + x.grade; }, 0) / fin.length) : null
       }
@@ -2207,11 +2252,11 @@ function actSetEnrolRole_(ctx, p) {
 /* ===========================================================================
  *  AKSI: NILAI
  * ========================================================================= */
-function gradeItems_(courseId, includeHidden) {
+function gradeItems_(courseId, includeHidden, uid) {
   const secs = DB.where('Sections', function (s) { return s.course_id === courseId; }).sort(bySort_), order = {}, vis = {};
-  secs.forEach(function (s, i) { order[s.id] = i; vis[s.id] = bool_(s.visible); });
+  secs.forEach(function (s, i) { order[s.id] = i; vis[s.id] = secVisible_(s, uid); });
   return DB.where('Modules', function (m) {
-    return m.course_id === courseId && GRADABLE.indexOf(m.type) >= 0 && order[m.section_id] !== undefined && (includeHidden || visibleForStudent_(m, vis));
+    return m.course_id === courseId && GRADABLE.indexOf(m.type) >= 0 && order[m.section_id] !== undefined && (includeHidden || visibleForStudent_(m, vis, uid));
   }).sort(function (a, b) { return (order[a.section_id] - order[b.section_id]) || (num_(a.sort) - num_(b.sort)); });
 }
 
@@ -2252,9 +2297,17 @@ function actGradebook_(ctx, p) {
     .map(function (e) { return users[e.user_id]; }).filter(Boolean).sort(byName_);
   const g = gradeMatrix_(items, students.map(function (s) { return s.id; })), totals = {};
   students.forEach(function (s) { totals[s.id] = courseTotal_(items, g[s.id]); });
+  const secById = mapBy_(DB.where('Sections', function (s) { return s.course_id === p.course_id; }), 'id');
   return {
     course: { id: a.course.id, fullname: a.course.fullname, shortname: a.course.shortname },
-    items: items.map(function (m) { return { id: m.id, title: m.title, type: m.type, exam: isExam_(m), max_grade: num_(m.max_grade, 100), visible: bool_(m.visible) }; }),
+    items: items.map(function (m) {
+      const o = { id: m.id, title: m.title, type: m.type, exam: isExam_(m), max_grade: num_(m.max_grade, 100), visible: bool_(m.visible) };
+      const sec = secById[m.section_id];
+      if (access_(m.access) || (sec && access_(sec.access))) {
+        o.na = students.filter(function (s) { return !(accessOk_(m.access, s.id) && (!sec || accessOk_(sec.access, s.id))); }).map(function (s) { return s.id; });
+      }
+      return o;
+    }),
     students: students.map(function (s) { return { id: s.id, name: s.name, username: s.username, kelas: s.kelas, nisn: s.nisn, color: s.color }; }),
     grades: g, totals: totals
   };
@@ -2267,7 +2320,7 @@ function actMyGrades_(ctx, p) {
   return DB.all('Courses').filter(function (c) {
     return roles[c.id] === 'student' && bool_(c.visible) && (!p.course_id || c.id === p.course_id);
   }).map(function (c) {
-    const items = gradeItems_(c.id, false), row = gradeMatrix_(items, [u.id])[u.id];
+    const items = gradeItems_(c.id, false, u.id), row = gradeMatrix_(items, [u.id])[u.id];
     return {
       course: { id: c.id, fullname: c.fullname, shortname: c.shortname, cover: num_(c.cover) },
       items: items.map(function (m) {
@@ -2286,13 +2339,13 @@ function actMyGrades_(ctx, p) {
  *  AKSI: KALENDER, NOTIFIKASI, PENGUMUMAN, PENCARIAN
  * ========================================================================= */
 function actCalendar_(ctx) {
-  const u = ctx.user, roles = userCourseRoles_(u), secVis = sectionVis_(), compl = completionSet_(u.id);
+  const u = ctx.user, roles = userCourseRoles_(u), secVis = sectionVis_(u.id), compl = completionSet_(u.id);
   const courses = mapBy_(DB.all('Courses').filter(function (c) { return roles[c.id] && (roles[c.id] === 'teacher' || bool_(c.visible)); }), 'id');
   const ev = [];
   DB.all('Modules').forEach(function (m) {
     const c = courses[m.course_id];
     if (!c || GRADABLE.indexOf(m.type) < 0) return;
-    if (roles[m.course_id] === 'student' && !visibleForStudent_(m, secVis)) return;
+    if (roles[m.course_id] === 'student' && !visibleForStudent_(m, secVis, u.id)) return;
     const due = num_(m.due_date), open = num_(m.open_date);
     const base = { module_id: m.id, type: m.type, exam: isExam_(m), title: m.title, course: c.fullname, course_id: c.id, done: !!compl[m.id], role: roles[m.course_id] };
     if (due) ev.push(Object.assign({ id: m.id + '-d', time: due, kind: 'due' }, base));
@@ -2306,13 +2359,15 @@ function actNotifications_(ctx) {
   const courses = mapBy_(DB.all('Courses'), 'id');
   const mods = mapBy_(DB.all('Modules').filter(function (m) { return roles[m.course_id]; }), 'id');
   const cname = function (id) { return courses[id] ? courses[id].fullname : ''; };
+  const secVis0 = sectionVis_(u.id);
+  const seen = function (m) { return roles[m.course_id] !== 'student' || visibleForStudent_(m, secVis0, u.id); };
   const out = [];
   announcementsFor_(u, roles, null, 12).forEach(function (a) {
     if (now - a.created_at < 30 * 864e5) out.push({ kind: 'announce', title: a.title, text: plain_(a.message).slice(0, 140), time: a.created_at, link: a.course_id ? '/course/' + a.course_id + '/announcements' : '/dashboard', course: a.course });
   });
   DB.all('Submissions').forEach(function (s) {
     const m = mods[s.module_id];
-    if (!m) return;
+    if (!m || !seen(m)) return;
     const role = roles[m.course_id];
     if (role === 'student' && s.user_id === u.id && s.grade !== '' && now - num_(s.graded_at) < 30 * 864e5) {
       out.push({ kind: 'grade', title: 'Tugas dinilai: ' + m.title, text: 'Nilai ' + s.grade + ' dari ' + num_(m.max_grade, 100), time: num_(s.graded_at), link: '/mod/' + m.id, course: cname(m.course_id) });
@@ -2322,15 +2377,15 @@ function actNotifications_(ctx) {
       out.push({ kind: 'submission', title: (st ? st.name : 'Siswa') + ' mengirim tugas', text: m.title, time: num_(s.submitted_at), link: '/mod/' + m.id + '/submissions', course: cname(m.course_id) });
     }
   });
-  const secVis = sectionVis_(), compl = completionSet_(u.id);
+  const secVis = sectionVis_(u.id), compl = completionSet_(u.id);
   Object.keys(mods).forEach(function (id) {
     const m = mods[id], due = num_(m.due_date);
-    if (roles[m.course_id] !== 'student' || GRADABLE.indexOf(m.type) < 0 || compl[id] || !visibleForStudent_(m, secVis)) return;
+    if (roles[m.course_id] !== 'student' || GRADABLE.indexOf(m.type) < 0 || compl[id] || !visibleForStudent_(m, secVis, u.id)) return;
     if (due > now && due - now < 3 * 864e5) out.push({ kind: 'due', title: 'Segera berakhir: ' + m.title, text: '', due: due, time: due - 3 * 864e5, link: '/mod/' + m.id, course: cname(m.course_id) });
   });
   DB.all('Posts').forEach(function (x) {
     const m = mods[x.module_id];
-    if (!m || x.user_id === u.id || now - num_(x.created_at) > 7 * 864e5) return;
+    if (!m || !seen(m) || x.user_id === u.id || now - num_(x.created_at) > 7 * 864e5) return;
     const au = users[x.user_id];
     out.push({ kind: 'post', title: (au ? au.name : 'Seseorang') + (x.parent_id ? ' membalas diskusi' : ' memulai diskusi'), text: x.subject, time: num_(x.created_at), link: '/discussion/' + x.discussion_id, course: cname(m.course_id) });
   });
@@ -2375,14 +2430,14 @@ function actDeleteAnnouncement_(ctx, p) {
 function actSearch_(ctx, p) {
   const q = str_(p.q).trim().toLowerCase();
   if (q.length < 2) return { courses: [], modules: [], users: [] };
-  const u = ctx.user, roles = userCourseRoles_(u), secVis = sectionVis_(), cmap = mapBy_(DB.all('Courses'), 'id');
+  const u = ctx.user, roles = userCourseRoles_(u), secVis = sectionVis_(u.id), cmap = mapBy_(DB.all('Courses'), 'id');
   const courses = DB.all('Courses').filter(function (c) {
     return (bool_(c.visible) || roles[c.id] === 'teacher') && (c.fullname + ' ' + c.shortname).toLowerCase().indexOf(q) >= 0;
   }).slice(0, 8).map(function (c) { return { id: c.id, fullname: c.fullname, shortname: c.shortname, cover: num_(c.cover), enrolled: !!roles[c.id] }; });
   const modules = DB.all('Modules').filter(function (m) {
     const role = roles[m.course_id], c = cmap[m.course_id];
     if (!role || !c || m.type === 'label') return false;
-    if (role === 'student' && (!bool_(c.visible) || !visibleForStudent_(m, secVis))) return false;
+    if (role === 'student' && (!bool_(c.visible) || !visibleForStudent_(m, secVis, u.id))) return false;
     return m.title.toLowerCase().indexOf(q) >= 0;
   }).slice(0, 10).map(function (m) { return { id: m.id, title: m.title, type: m.type, exam: isExam_(m), course: cmap[m.course_id].fullname }; });
   const users = u.role === 'admin' ? DB.all('Users').filter(function (x) {
@@ -2644,6 +2699,7 @@ const ACTIONS = {
   deleteModule: { fn: actDeleteModule_ },
   moveModule: { fn: actMoveModule_ },
   toggleModule: { fn: actToggleModule_ },
+  setAccess: { fn: actSetAccess_ },
   duplicateModule: { fn: actDuplicateModule_ },
   toggleCompletion: { fn: actToggleCompletion_ },
   module: { fn: actModule_ },

@@ -209,6 +209,33 @@ async function liveSelftest(sql, env, lms, fnUrl) {
     await ok('dashboard', {}, S.tok.s5);
   });
 
+  await step('sembunyikan: hanya / kecuali siswa terpilih / semua / tidak ada (aktivitas & topik)', async () => {
+    const ids = {};
+    (await ok('participants', { course_id: S.course }, S.tok.guru)).participants.forEach((u) => { ids[u.username] = u.id; });
+    const s1 = ids[tag + '.s1'], s2 = ids[tag + '.s2'];
+    yes(s1 && s2, 'id siswa');
+    const sec = await ok('saveSection', { course_id: S.course, title: 'Topik Terbatas' }, S.tok.guru);
+    const pg = await ok('saveModule', { type: 'page', course_id: S.course, section_id: sec.id, title: 'Materi Terbatas', config: { body: '<p>x</p>' } }, S.tok.guru);
+    const sees = async (k, id) => (await call('module', { id }, S.tok[k])).ok;
+    await ok('setAccess', { kind: 'module', id: pg.id, mode: 'only', users: [s1] }, S.tok.guru);
+    yes(await sees('s1', pg.id) && !(await sees('s2', pg.id)), 'hanya s1');
+    await ok('setAccess', { kind: 'module', id: pg.id, mode: 'except', users: [s1] }, S.tok.guru);
+    yes(!(await sees('s1', pg.id)) && await sees('s2', pg.id), 'kecuali s1');
+    await ok('setAccess', { kind: 'section', id: sec.id, mode: 'only', users: [s1] }, S.tok.guru);
+    yes(!(await sees('s1', pg.id)) && !(await sees('s2', pg.id)), 'topik hanya s1 + aktivitas kecuali s1 → tidak ada');
+    const c2 = await ok('course', { id: S.course }, S.tok.s2);
+    yes(!c2.sections.some((x) => x.id === sec.id) && c2.sections.every((x) => x.access === undefined), 'siswa tidak melihat topik & daftar siswa');
+    eq((await ok('course', { id: S.course }, S.tok.guru)).sections.find((x) => x.id === sec.id).access.mode, 'only', 'guru melihat pengaturan');
+    await ok('setAccess', { kind: 'section', id: sec.id, mode: 'all' }, S.tok.guru);
+    await ok('setAccess', { kind: 'module', id: pg.id, mode: 'none' }, S.tok.guru);
+    yes(!(await sees('s2', pg.id)), 'tidak ada siswa');
+    await ok('setAccess', { kind: 'module', id: pg.id, mode: 'all' }, S.tok.guru);
+    yes(await sees('s1', pg.id) && await sees('s2', pg.id), 'semua siswa');
+    await bad('setAccess', { kind: 'module', id: pg.id, mode: 'only', users: [] }, S.tok.guru, /minimal satu siswa/);
+    await bad('setAccess', { kind: 'module', id: pg.id, mode: 'all' }, S.tok.s1, /guru/);
+    await ok('deleteSection', { id: sec.id }, S.tok.guru);
+  });
+
   await step('beban: 40 simpan jawaban serentak (6 siswa) + 6 mulai serentak — tanpa galat & tanpa percobaan ganda', async () => {
     const atts = {};
     const starts = await Promise.all([1, 2, 3, 4, 5, 6].map((i) => call('startAttempt', { id: S.quiz, session: 'L' + i }, S.tok['s' + i])));

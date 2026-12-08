@@ -19,7 +19,7 @@
       return { can: true, reason: '' };
     }
 
-    async function assignView_(u, m, cfg, isT, c) {
+    async function assignView_(u, m, cfg, isT, c, sec) {
       const users = await usersMap_();
       const subs = await DB.where('Submissions', { module_id: m.id });
       if (!isT) {
@@ -27,9 +27,9 @@
         const st = assignState_(m, cfg, s);
         return { submission: s ? subOut_(s, users) : null, canSubmit: st.can, reason: st.reason };
       }
-      const byUser = mapBy_(subs, 'user_id');
+      const byUser = mapBy_(subs, 'user_id'), aud = await audience_(m, sec);
       const rows = (await DB.where('Enrolments', { course_id: c.id, role: 'student' }))
-        .map(function (e) { return users[e.user_id]; }).filter(Boolean).sort(byName_)
+        .map(function (e) { return users[e.user_id]; }).filter(function (st) { return st && (aud(st.id) || byUser[st.id]); }).sort(byName_)
         .map(function (st) { return { user: briefUser_(st), sub: byUser[st.id] ? subOut_(byUser[st.id], users) : null }; });
       return {
         rows: rows,
@@ -143,7 +143,7 @@
       return qs.filter(function (q) { return chosen[q.id]; }).map(function (q) { return q.id; });
     }
 
-    async function quizView_(u, m, cfg, isT, c) {
+    async function quizView_(u, m, cfg, isT, c, sec) {
       const qs = await DB.where('Questions', { module_id: m.id });
       const pick = quizPick_(cfg, qs.length), pts = qs.map(function (q) { return num_(q.points, 1); });
       const samePts = pts.every(function (x) { return x === pts[0]; });
@@ -162,7 +162,7 @@
         return Object.assign(base, {
           attempts: list,
           summary: {
-            students: await DB.count('Enrolments', { course_id: c.id, role: 'student' }),
+            students: await (async function () { const aud = await audience_(m, sec); return (await DB.where('Enrolments', { course_id: c.id, role: 'student' })).filter(function (e) { return aud(e.user_id); }).length; })(),
             attempted: Object.keys(uniq).length, attempts: fin.length,
             average: fin.length ? round2_(fin.reduce(function (s, x) { return s + x.grade; }, 0) / fin.length) : null
           }

@@ -71,8 +71,29 @@ mods.filter((m) => m.type === 'quiz').forEach((m) => checks.push(['guru', 'quest
 checks.push(['siswa1', 'review', { id: old.attemptId }], ['guru', 'review', { id: old.attemptId }], ['siswa1', 'discussion', { id: disc.id }], ['guru', 'discussion', { id: disc.id }]);
 ['adminOverview', 'users', 'allCourses', 'settings'].forEach((a) => checks.push(['admin', a, {}]));
 
+// tahap 2: visibilitas per siswa diterapkan sama persis di kedua backend, lalu tampilan setiap peran dibandingkan lagi
+const uid = {}; old.call('users', O.admin, {}).forEach((x) => { uid[x.username] = x.id; });
+const secs0 = old.call('course', O.guru, { id: courses[0] }).sections, lockSec = secs0[secs0.length - 1];
+const vis = mods.filter((m) => m.visible && m.type !== 'label' && m.section_id !== lockSec.id);
+if (!lockSec.modules.length) throw new Error('topik yang dibatasi harus berisi aktivitas');
+const acc = [
+  { kind: 'module', id: vis.find((m) => m.type === 'assign').id, mode: 'only', users: [uid.siswa1] },
+  { kind: 'module', id: vis.find((m) => m.type === 'quiz').id, mode: 'except', users: [uid.siswa1] },
+  { kind: 'section', id: lockSec.id, mode: 'only', users: [uid.siswa2] },
+  { kind: 'module', id: vis.find((m) => m.type === 'forum').id, mode: 'none' }
+];
+const checks2 = [];
+acc.forEach((x) => checks2.push(['guru', 'setAccess', x]));
+['guru', 'siswa1', 'siswa2'].forEach((u) => {
+  ['dashboard', 'calendar', 'notifications', 'myGrades'].forEach((a) => checks2.push([u, a, {}]));
+  checks2.push([u, 'search', { q: 'kuis' }], [u, 'search', { q: 'tugas' }]);
+  courses.forEach((id) => checks2.push([u, 'course', { id }]));
+  mods.forEach((m) => checks2.push([u, 'module', { id: m.id }]));
+});
+courses.forEach((id) => checks2.push(['guru', 'gradebook', { course_id: id }]));
+
 let okN = 0, bad = 0;
-for (const [u, action, p] of checks) {
+for (const [u, action, p] of checks.concat(checks2)) {
   let a, e1 = null, e2 = null, c;
   try { a = norm(old.call(action, O[u], p)); } catch (e) { e1 = e.message.replace(/^\w+: /, ''); }
   try { c = norm(await nw(action, p, T[u])); } catch (e) { e2 = e.message.replace(/^baru \w+: /, ''); }
@@ -82,5 +103,14 @@ for (const [u, action, p] of checks) {
   if (d.length) { bad++; console.log('  ✗ ' + u + ' ' + action + ' ' + JSON.stringify(p) + '\n      ' + d.slice(0, 6).join('\n      ')); }
   else okN++;
 }
-console.log('\nKesetaraan: ' + okN + ' sama, ' + bad + ' beda (dari ' + checks.length + ' pemeriksaan)');
+// pastikan tahap 2 benar-benar membatasi (bukan lulus karena tidak ada efek)
+const seesNew = async (u, id) => { try { await nw('module', { id }, T[u]); return true; } catch (e) { return false; } };
+const seesOld = (u, id) => { try { old.call('module', O[u], { id }); return true; } catch (e) { return false; } };
+const inLock = lockSec.modules.find((m) => m.visible && m.type !== 'label').id;
+const effect = [[acc[0].id, 'siswa1', true], [acc[0].id, 'siswa2', false], [acc[1].id, 'siswa1', false], [acc[1].id, 'siswa2', true], [acc[3].id, 'siswa1', false],
+  [inLock, 'siswa1', false], [inLock, 'siswa2', true]];
+for (const [id, u, want] of effect) {
+  if ((await seesNew(u, id)) !== want || seesOld(u, id) !== want) { bad++; console.log('  ✗ efek visibilitas ' + u + ' ' + id + ' seharusnya ' + want); }
+}
+console.log('\nKesetaraan: ' + okN + ' sama, ' + bad + ' beda (dari ' + (checks.length + checks2.length) + ' pemeriksaan, ' + checks2.length + ' dengan visibilitas per siswa)');
 process.exit(bad ? 1 : 0);

@@ -15,7 +15,7 @@
  *  Berkas ini dibuat oleh build.mjs dari folder src/. Jangan sunting index.ts langsung.
  * ============================================================================
  */
-export const VERSION = '3.1.0';
+export const VERSION = '3.3.0';
 
 export function createLms(deps) {
   const sql = deps.sql;

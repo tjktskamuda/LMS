@@ -26,16 +26,22 @@
       };
     }
     function catOut_(c) { return { id: c.id, name: c.name, description: c.description, sort: num_(c.sort) }; }
-    function secOut_(s) { return { id: s.id, title: s.title, summary: s.summary, sort: num_(s.sort), visible: bool_(s.visible) }; }
+    function secOut_(s, isT) {
+      const o = { id: s.id, title: s.title, summary: s.summary, sort: num_(s.sort), visible: bool_(s.visible) };
+      if (isT) o.access = access_(s.access);   // daftar siswa hanya untuk guru
+      return o;
+    }
     function modOut_(m, full, isT) {
       const cfg = json_(m.config, {});
       if (!full && m.type === 'page') delete cfg.body;
       if (cfg.exam_token) { cfg.has_token = true; if (!isT) delete cfg.exam_token; }   // token ujian tidak pernah dikirim ke siswa
-      return {
+      const o = {
         id: m.id, course_id: m.course_id, section_id: m.section_id, type: m.type, title: m.title,
         intro: (full || m.type === 'label') ? m.intro : '', config: cfg, sort: num_(m.sort), visible: bool_(m.visible),
         open_date: num_(m.open_date), due_date: num_(m.due_date), max_grade: num_(m.max_grade, 100), created_at: num_(m.created_at)
       };
+      if (isT) o.access = access_(m.access);   // daftar siswa hanya untuk guru
+      return o;
     }
     function courseOut_(c, isTeacher) {
       const o = {
@@ -134,18 +140,38 @@
       if (needTeacher && a.role !== 'teacher') fail_('Hanya guru mata pelajaran yang dapat melakukan ini.');
       return a;
     }
-    async function sectionVis_(courseIds) {
+    /* Visibilitas per siswa. access: null (= mengikuti "visible") atau
+       { mode: 'only',   users: [...] } → hanya siswa terpilih yang melihat
+       { mode: 'except', users: [...] } → semua siswa kecuali yang terpilih */
+    function access_(v) {
+      const a = json_(v, null);
+      if (!a || (a.mode !== 'only' && a.mode !== 'except') || !Array.isArray(a.users)) return null;
+      return { mode: a.mode, users: a.users.map(String) };
+    }
+    function accessOk_(v, uid) {
+      const a = access_(v);
+      if (!a) return true;
+      const inList = a.users.indexOf(String(uid)) >= 0;
+      return a.mode === 'only' ? inList : !inList;
+    }
+    function secVisible_(s, uid) { return bool_(s.visible) && accessOk_(s.access, uid); }
+    async function sectionVis_(courseIds, uid) {
       const o = {};
       const rows = courseIds ? await DB.where('Sections', { course_id: courseIds }) : await DB.all('Sections');
-      rows.forEach(function (s) { o[s.id] = bool_(s.visible); });
+      rows.forEach(function (s) { o[s.id] = secVisible_(s, uid); });
       return o;
     }
-    function visibleForStudent_(m, secVis) { return bool_(m.visible) && secVis[m.section_id] !== false; }
+    function visibleForStudent_(m, secVis, uid) { return bool_(m.visible) && accessOk_(m.access, uid) && secVis[m.section_id] !== false; }
+    /** Siswa yang dituju aktivitas (pembatasan siswa pada aktivitas & topiknya), untuk daftar di sisi guru. */
+    async function audience_(m, sec) {
+      sec = sec || await DB.get('Sections', m.section_id);
+      return function (uid) { return accessOk_(m.access, uid) && (!sec || accessOk_(sec.access, uid)); };
+    }
     async function moduleAccess_(u, moduleId, needTeacher) {
       const m = await DB.get('Modules', moduleId);
       if (!m) fail_('Aktivitas tidak ditemukan.');
       const a = await requireCourse_(u, m.course_id, needTeacher);
-      if (a.role !== 'teacher' && !visibleForStudent_(m, await sectionVis_([m.course_id]))) fail_('Aktivitas ini sedang tidak tersedia.');
+      if (a.role !== 'teacher' && !visibleForStudent_(m, await sectionVis_([m.course_id], u.id), u.id)) fail_('Aktivitas ini sedang tidak tersedia.');
       a.module = m;
       return a;
     }
@@ -240,7 +266,7 @@
           if (t) (teachers[e.course_id] = teachers[e.course_id] || []).push({ id: t.id, name: t.name, color: t.color });
         } else if (users[e.user_id]) studentCount[e.course_id] = (studentCount[e.course_id] || 0) + 1;
       });
-      const secVis = await sectionVis_(cids);
+      const secVis = await sectionVis_(cids, u.id);
       const mods = await DB.where('Modules', { course_id: cids }, null, { light: true });
       const compl = await completionSet_(u.id);
       const toGrade = {};
@@ -250,11 +276,11 @@
         const m = modById[s.module_id];
         if (m && s.grade === '') toGrade[m.course_id] = (toGrade[m.course_id] || 0) + 1;
       });
-      return { teachers: teachers, studentCount: studentCount, secVis: secVis, mods: mods, compl: compl, toGrade: toGrade, users: users };
+      return { uid: u.id, teachers: teachers, studentCount: studentCount, secVis: secVis, mods: mods, compl: compl, toGrade: toGrade, users: users };
     }
 
     function progressFor_(courseId, x) {
-      const list = x.mods.filter(function (m) { return m.course_id === courseId && m.type !== 'label' && visibleForStudent_(m, x.secVis); });
+      const list = x.mods.filter(function (m) { return m.course_id === courseId && m.type !== 'label' && visibleForStudent_(m, x.secVis, x.uid); });
       const done = list.filter(function (m) { return x.compl[m.id]; }).length;
       return { done: done, total: list.length, pct: list.length ? Math.round(done / list.length * 100) : 0 };
     }
@@ -313,7 +339,7 @@
       const now = now_(), modById = mapBy_(x.mods, 'id'), out = [];
       open.forEach(function (t) {
         const m = modById[t.module_id], c = m && cById[m.course_id];
-        if (!m || !c || roles[m.course_id] !== 'student' || !visibleForStudent_(m, x.secVis)) return;
+        if (!m || !c || roles[m.course_id] !== 'student' || !visibleForStudent_(m, x.secVis, x.uid)) return;
         const cfg = json_(m.config, {}), o = {
           id: m.id, title: m.title, course: c.fullname, pause: pauseMode_(cfg), exam: !!cfg.exam,
           answered: Object.keys(json_(t.answers, {})).length, total: json_(t.layout, []).length,
@@ -354,7 +380,7 @@
         if (!c || !due) return;
         const role = roles[m.course_id];
         if (role === 'student') {
-          if (!visibleForStudent_(m, x.secVis) || x.compl[m.id] || due < now - 60 * 864e5) return;
+          if (!visibleForStudent_(m, x.secVis, x.uid) || x.compl[m.id] || due < now - 60 * 864e5) return;
         } else if (due < now - 7 * 864e5) return;
         timeline.push({
           id: m.id, type: m.type, exam: isExam_(m), title: m.title, course_id: c.id, course: c.fullname, due: due, overdue: due < now, role: role,
@@ -461,10 +487,10 @@
       }
       let sections = (await DB.where('Sections', { course_id: c.id })).sort(bySort_);
       const secVis = {};
-      sections.forEach(function (s) { secVis[s.id] = bool_(s.visible); });
-      if (!isT) sections = sections.filter(function (s) { return bool_(s.visible); });
+      sections.forEach(function (s) { secVis[s.id] = isT ? bool_(s.visible) : secVisible_(s, u.id); });
+      if (!isT) sections = sections.filter(function (s) { return secVis[s.id]; });
       let mods = (await DB.where('Modules', { course_id: c.id }, null, { light: true })).sort(bySort_);
-      if (!isT) mods = mods.filter(function (m) { return visibleForStudent_(m, secVis); });
+      if (!isT) mods = mods.filter(function (m) { return visibleForStudent_(m, secVis, u.id); });
       const modIdList = mods.map(function (m) { return m.id; }), info = {}, compl = {};
       (await DB.where('Completions', { user_id: u.id, module_id: modIdList })).forEach(function (x) { compl[x.module_id] = 1; });
       const modType = {};
@@ -499,7 +525,7 @@
       }
       const outMods = mods.map(function (m) { const o = modOut_(m, false, isT); o.done = !!compl[m.id]; o.info = info[m.id] || null; return o; });
       out.sections = sections.map(function (s) {
-        const so = secOut_(s);
+        const so = secOut_(s, isT);
         so.modules = outMods.filter(function (m) { return m.section_id === s.id; });
         return so;
       });
@@ -728,6 +754,28 @@
       return true;
     }
 
+    /** "Sembunyikan…": semua siswa / tidak ada siswa / hanya siswa terpilih / semua kecuali siswa terpilih. */
+    async function actSetAccess_(ctx, p) {
+      const isSec = p.kind === 'section', table = isSec ? 'Sections' : 'Modules';
+      const row = await DB.get(table, p.id);
+      if (!row) fail_(isSec ? 'Topik tidak ditemukan.' : 'Aktivitas tidak ditemukan.');
+      await requireCourse_(ctx.user, row.course_id, true);
+      const mode = ['all', 'none', 'only', 'except'].indexOf(p.mode) >= 0 ? p.mode : fail_('Pilihan visibilitas tidak valid.');
+      let access = '';
+      if (mode === 'only' || mode === 'except') {
+        const enrolled = {};
+        (await DB.where('Enrolments', { course_id: row.course_id, role: 'student' })).forEach(function (e) { enrolled[e.user_id] = 1; });
+        const seen = {}, users = (Array.isArray(p.users) ? p.users : []).map(String).filter(function (id) {
+          if (!enrolled[id] || seen[id]) return false;
+          seen[id] = 1; return true;
+        }).slice(0, 5000);
+        if (!users.length) fail_('Pilih minimal satu siswa.');
+        access = JSON.stringify({ mode: mode, users: users });
+      }
+      const r = await DB.update(table, row.id, { visible: mode === 'none' ? '0' : '1', access: access });
+      return { visible: bool_(r.visible), access: access_(r.access) };
+    }
+
     async function actToggleModule_(ctx, p) {
       const m = await DB.get('Modules', p.id);
       if (!m) fail_('Aktivitas tidak ditemukan.');
@@ -773,9 +821,9 @@
       };
       const secs = (await DB.where('Sections', { course_id: c.id })).sort(bySort_);
       const secOrder = {}, secVis = {};
-      secs.forEach(function (s, i) { secOrder[s.id] = i; secVis[s.id] = bool_(s.visible); });
+      secs.forEach(function (s, i) { secOrder[s.id] = i; secVis[s.id] = secVisible_(s, u.id); });
       let list = (await DB.where('Modules', { course_id: c.id }, null, { light: true })).filter(function (x) { return x.type !== 'label' && secOrder[x.section_id] !== undefined; });
-      if (!isT) list = list.filter(function (x) { return visibleForStudent_(x, secVis); });
+      if (!isT) list = list.filter(function (x) { return visibleForStudent_(x, secVis, u.id); });
       list.sort(function (x, y) { return (secOrder[x.section_id] - secOrder[y.section_id]) || (num_(x.sort) - num_(y.sort)); });
       const i = list.findIndex(function (x) { return x.id === m.id; });
       const nav = function (x) { return x ? { id: x.id, title: x.title, type: x.type, exam: isExam_(x) } : null; };
@@ -784,8 +832,8 @@
       out.jump = list.map(nav);
       out.done = !!(await DB.find('Completions', { module_id: m.id, user_id: u.id }));
       if (!isT && ['page', 'url', 'file'].indexOf(m.type) >= 0 && !out.done) { await markComplete_(m.id, u.id); out.done = true; }
-      if (m.type === 'assign') Object.assign(out, await assignView_(u, m, cfg, isT, c));
-      if (m.type === 'quiz') Object.assign(out, await quizView_(u, m, cfg, isT, c));
+      if (m.type === 'assign') Object.assign(out, await assignView_(u, m, cfg, isT, c, sec));
+      if (m.type === 'quiz') Object.assign(out, await quizView_(u, m, cfg, isT, c, sec));
       if (m.type === 'forum') Object.assign(out, await forumView_(u, m, cfg, isT));
       return out;
     }

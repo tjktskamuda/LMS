@@ -599,6 +599,89 @@ await test('dasbor, kalender, notifikasi, pencarian, katalog, buku nilai untuk s
   assert.ok(cands.users.find((u) => u.username === 'guru2'));
 });
 
+await test('visibilitas: semua / tidak ada / hanya siswa terpilih / semua kecuali siswa terpilih (aktivitas)', async () => {
+  const ids = {}; (await ok('users', {}, F.A)).forEach((u) => { ids[u.username] = u.id; });
+  const [s1, s2, s3] = [ids.siswa1, ids.siswa2, ids.siswa3];
+  const as = await ok('saveModule', { type: 'assign', course_id: F.c.id, section_id: F.secs[1].id, title: 'Tugas Rahasia Khusus', config: { types: ['text'] }, max_grade: 100, due_date: Date.now() + 2 * 864e5 }, F.G);
+  const inCourse = async (i, id) => (await ok('course', { id: F.c.id }, F.T[i])).sections.some((s) => s.modules.some((m) => m.id === id));
+  const has = (x, id) => JSON.stringify(x).indexOf(id) >= 0;
+  for (const i of [1, 2, 3, 4, 5]) assert.equal(await inCourse(i, as.id), true, 'awal: semua siswa melihat');
+  // hanya siswa terpilih (yang bukan siswa mapel & ganda dibuang)
+  let r = await ok('setAccess', { kind: 'module', id: as.id, mode: 'only', users: [s1, s2, s2, 'bukan-siswa', F.guru.id] }, F.G);
+  assert.deepEqual(r, { visible: true, access: { mode: 'only', users: [s1, s2] } });
+  assert.equal(await inCourse(1, as.id), true); assert.equal(await inCourse(2, as.id), true);
+  for (const i of [3, 4, 5]) assert.equal(await inCourse(i, as.id), false, 'siswa' + i + ' tidak boleh melihat');
+  await bad('module', { id: as.id }, F.T[3], /tidak tersedia/);
+  await bad('submitAssign', { id: as.id, text: 'x' }, F.T[3], /tidak tersedia/);
+  await ok('submitAssign', { id: as.id, text: 'jawaban s1' }, F.T[1]);
+  assert.equal((await ok('module', { id: as.id }, F.T[1])).module.access, undefined, 'siswa tidak menerima daftar siswa lain');
+  assert.ok(!has(await ok('search', { q: 'Rahasia Khusus' }, F.T[3]), as.id)); assert.ok(has(await ok('search', { q: 'Rahasia Khusus' }, F.T[2]), as.id));
+  assert.ok(!has(await ok('calendar', {}, F.T[3]), as.id)); assert.ok(has(await ok('calendar', {}, F.T[2]), as.id));
+  assert.ok(!has(await ok('notifications', {}, F.T[3]), as.id)); assert.ok(has(await ok('notifications', {}, F.T[2]), as.id));
+  assert.ok(!has(await ok('dashboard', {}, F.T[3]), as.id)); assert.ok(has(await ok('dashboard', {}, F.T[2]), as.id));
+  assert.ok(!has(await ok('myGrades', {}, F.T[3]), as.id)); assert.ok(has(await ok('myGrades', {}, F.T[2]), as.id));
+  // guru: status di halaman mapel & aktivitas, daftar kiriman hanya siswa yang dituju, buku nilai menandai yang tidak dituju
+  const tc = (await ok('course', { id: F.c.id }, F.G)).sections[1].modules.find((m) => m.id === as.id);
+  assert.deepEqual(tc.access, { mode: 'only', users: [s1, s2] });
+  const tv = await ok('module', { id: as.id }, F.G);
+  assert.deepEqual(tv.rows.map((x) => x.user.id), [s1, s2]); assert.equal(tv.summary.participants, 2);
+  const gb = await ok('gradebook', { course_id: F.c.id }, F.G), gi = gb.items.find((i) => i.id === as.id);
+  assert.deepEqual(gi.na.slice().sort(), [ids.siswa3, ids.siswa4, ids.siswa5].sort());
+  // kuis terbatas: jumlah peserta mengikuti siswa yang dituju
+  const qz = await mkQuiz(F, { time_limit: 0, attempts: 0 }, [{ type: 'tf', text: 'Benar?', answer: true }]);
+  await ok('setAccess', { kind: 'module', id: qz, mode: 'only', users: [s1, s2] }, F.G);
+  assert.equal((await ok('module', { id: qz }, F.G)).summary.students, 2);
+  await bad('startAttempt', { id: qz, session: 'x' }, F.T[4], /tidak tersedia/);
+  // semua kecuali siswa terpilih: siswa1 sudah mengirim → tetap tampil di daftar guru
+  r = await ok('setAccess', { kind: 'module', id: as.id, mode: 'except', users: [s1] }, F.G);
+  assert.deepEqual(r.access, { mode: 'except', users: [s1] });
+  assert.equal(await inCourse(1, as.id), false); for (const i of [2, 3, 4, 5]) assert.equal(await inCourse(i, as.id), true);
+  assert.equal((await ok('module', { id: as.id }, F.G)).rows.length, 5, 'siswa yang sudah mengirim tetap terlihat oleh guru');
+  // sembunyikan & tampilkan sakelar lama tidak menghapus daftar; duplikat ikut membawa pembatasan
+  await ok('toggleModule', { id: as.id }, F.G); assert.equal(await inCourse(2, as.id), false);
+  await ok('toggleModule', { id: as.id }, F.G); assert.equal(await inCourse(2, as.id), true); assert.equal(await inCourse(1, as.id), false);
+  const dup = await ok('duplicateModule', { id: as.id }, F.G);
+  assert.equal(await inCourse(1, dup.id), false); assert.equal(await inCourse(2, dup.id), true);
+  // tidak ada siswa
+  r = await ok('setAccess', { kind: 'module', id: as.id, mode: 'none' }, F.G);
+  assert.deepEqual(r, { visible: false, access: null });
+  for (const i of [1, 2, 3]) assert.equal(await inCourse(i, as.id), false);
+  // semua siswa
+  r = await ok('setAccess', { kind: 'module', id: as.id, mode: 'all' }, F.G);
+  assert.deepEqual(r, { visible: true, access: null });
+  for (const i of [1, 2, 3, 4, 5]) assert.equal(await inCourse(i, as.id), true);
+  assert.equal((await ok('gradebook', { course_id: F.c.id }, F.G)).items.find((i) => i.id === as.id).na, undefined);
+  // penolakan
+  await bad('setAccess', { kind: 'module', id: as.id, mode: 'only', users: [] }, F.G, /minimal satu siswa/);
+  await bad('setAccess', { kind: 'module', id: as.id, mode: 'only', users: ['bukan-siswa'] }, F.G, /minimal satu siswa/);
+  await bad('setAccess', { kind: 'module', id: as.id, mode: 'acak' }, F.G, /tidak valid/);
+  await bad('setAccess', { kind: 'module', id: as.id, mode: 'all' }, F.T[1], /guru/);
+  await bad('setAccess', { kind: 'module', id: as.id, mode: 'all' }, F.G2, /guru|terdaftar|akses/i);
+  for (const id of [as.id, dup.id, qz]) await ok('deleteModule', { id }, F.G);
+});
+
+await test('visibilitas topik: hanya / kecuali siswa terpilih berlaku untuk seluruh isinya', async () => {
+  const ids = {}; (await ok('users', {}, F.A)).forEach((u) => { ids[u.username] = u.id; });
+  const sec = await ok('saveSection', { course_id: F.c.id, title: 'Topik Remedial' }, F.G);
+  const pg = await ok('saveModule', { type: 'page', course_id: F.c.id, section_id: sec.id, title: 'Materi Remedial', config: { body: '<p>isi</p>' } }, F.G);
+  const view = async (i) => (await ok('course', { id: F.c.id }, F.T[i])).sections.find((s) => s.id === sec.id);
+  await ok('setAccess', { kind: 'section', id: sec.id, mode: 'only', users: [ids.siswa4] }, F.G);
+  assert.ok(await view(4)); assert.equal((await view(4)).modules[0].id, pg.id);
+  assert.equal(await view(1), undefined); await bad('module', { id: pg.id }, F.T[1], /tidak tersedia/);
+  assert.equal((await ok('course', { id: F.c.id }, F.G)).sections.find((s) => s.id === sec.id).access.mode, 'only');
+  assert.equal((await ok('course', { id: F.c.id }, F.T[4])).sections.find((s) => s.id === sec.id).access, undefined);
+  await ok('setAccess', { kind: 'section', id: sec.id, mode: 'except', users: [ids.siswa4] }, F.G);
+  assert.equal(await view(4), undefined); assert.ok(await view(1)); await ok('module', { id: pg.id }, F.T[1]);
+  // aktivitas di dalam topik terbatas: keduanya harus terpenuhi
+  await ok('setAccess', { kind: 'module', id: pg.id, mode: 'only', users: [ids.siswa1] }, F.G);
+  await ok('module', { id: pg.id }, F.T[1]); await bad('module', { id: pg.id }, F.T[2], /tidak tersedia/);
+  await ok('setAccess', { kind: 'section', id: sec.id, mode: 'none' }, F.G);
+  assert.equal(await view(1), undefined);
+  await ok('setAccess', { kind: 'section', id: sec.id, mode: 'all' }, F.G);
+  assert.ok(await view(2)); assert.equal((await view(2)).modules.length, 0, 'aktivitas tetap hanya untuk siswa1');
+  await ok('deleteSection', { id: sec.id }, F.G);
+});
+
 await test('impor siswa Excel oleh guru: NISN dikenali, ganda di berkas dilewati, password min. 4', async () => {
   const r = await ok('importToCourse', { course_id: F.c2.id, rows: [
     { name: 'Siswa 1', nisn: '001001' },                         // sudah ada (NISN) → didaftarkan

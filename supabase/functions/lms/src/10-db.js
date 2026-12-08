@@ -9,8 +9,8 @@
     Categories: { t: 'categories', key: 'id', cols: { id: 't', name: 't', description: 't', sort: 'n' } },
     Courses: { t: 'courses', key: 'id', cols: { id: 't', category_id: 't', fullname: 't', shortname: 't', summary: 't', enrol_key: 't', cover: 'n', visible: 'b', start_date: 'n', end_date: 'n', created_by: 't', created_at: 'n' } },
     Enrolments: { t: 'enrolments', key: 'id', cols: { id: 't', course_id: 't', user_id: 't', role: 't', created_at: 'n' } },
-    Sections: { t: 'sections', key: 'id', cols: { id: 't', course_id: 't', title: 't', summary: 't', sort: 'n', visible: 'b' } },
-    Modules: { t: 'modules', key: 'id', cols: { id: 't', course_id: 't', section_id: 't', type: 't', title: 't', intro: 't', config: 'j', sort: 'n', visible: 'b', open_date: 'n', due_date: 'n', max_grade: 'n', created_at: 'n' } },
+    Sections: { t: 'sections', key: 'id', cols: { id: 't', course_id: 't', title: 't', summary: 't', sort: 'n', visible: 'b', access: 'j' } },
+    Modules: { t: 'modules', key: 'id', cols: { id: 't', course_id: 't', section_id: 't', type: 't', title: 't', intro: 't', config: 'j', sort: 'n', visible: 'b', open_date: 'n', due_date: 'n', max_grade: 'n', created_at: 'n', access: 'j' } },
     Questions: { t: 'questions', key: 'id', cols: { id: 't', module_id: 't', type: 't', text: 't', options: 'j', answer: 'j', points: 'n', sort: 'n' } },
     Attempts: {
       t: 'attempts', key: 'id', cols: {
@@ -25,7 +25,7 @@
   };
   const PGTYPE = { t: 'text', n: 'double precision', b: 'boolean', j: 'jsonb' };
   const CAST = { t: 'text', n: 'float8', b: 'boolean', j: 'text::jsonb' };   // jsonb dikirim sebagai teks JSON
-  const SCHEMA_VERSION = '3.1';
+  const SCHEMA_VERSION = '3.2';
 
   function schemaSql_() {
     const out = ['create schema if not exists lms;'];

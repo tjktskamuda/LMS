@@ -1,5 +1,5 @@
 /* ==========================================================================
-   LMS SEKOLAH — Aplikasi frontend (SPA) · versi 3.3.0
+   LMS SEKOLAH — Aplikasi frontend (SPA) · versi 3.4.0
    Di-hosting di GitHub Pages, berkomunikasi dengan backend Supabase Edge Function "lms"
    (assets/js/config.js → API_URL) melalui fetch() JSON. Database: Supabase PostgreSQL,
    login: Supabase Auth, berkas: Google Drive (lewat jembatan Apps Script).
@@ -8,7 +8,7 @@
 (function () {
 'use strict';
 window.__LMS_LOADED = true;
-const APP_VERSION = '3.3.0';
+const APP_VERSION = '3.4.0';
 const MIN_API = '2.6.0';
 const TAB_ID = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);   // identitas tab ini (mode ujian: satu perangkat/tab)
 const markReady = () => { window.__LMS_READY = true; };
@@ -334,7 +334,7 @@ async function call(action, payload, ms) {
   }
 }
 async function api(action, payload, opt) {
-  try { return await call(action, payload); }
+  try { return await call(action, payload, opt && opt.ms); }
   catch (e) {
     if (e.auth) { e.shown = true; handleAuthLost(e.message); }
     else if (e.examLock) { e.shown = true; toast(e.message, 'error'); if (!(S.att && !S.att.done)) resumeQuiz(e.examLock); }
@@ -406,7 +406,7 @@ function toast(msg, type) {
   el.setAttribute('role', 'status');
   el.innerHTML = `<span class="tic">${ic(type === 'error' ? 'x' : type === 'info' ? 'info' : 'check')}</span><span>${esc(msg)}</span>`;
   host.appendChild(el);
-  while (host.children.length > 3) host.firstChild.remove();
+  while (host.children.length > 3) { const old = Array.from(host.children).find(x => !x.dataset.progress); if (!old) break; old.remove(); }
   setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 420); }, type === 'error' ? 4500 : 2600);
 }
 function shakeIt(el) { if (!el) return; el.classList.remove('shake'); void el.offsetWidth; el.classList.add('shake'); }
@@ -740,17 +740,28 @@ function pickFile(accept, cb, multiple) {
   i.onchange = () => { if (i.files.length) cb(multiple ? Array.from(i.files) : i.files[0]); i.remove(); };
   i.click();
 }
+/* Jenis berkas dari ekstensi bila perangkat tidak mengirimkannya (iPad/HP sering kosong untuk .ppt/.pptx). */
+const MIME_EXT = {
+  ppt: 'application/vnd.ms-powerpoint', pps: 'application/vnd.ms-powerpoint', pot: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', ppsx: 'application/vnd.openxmlformats-officedocument.presentationml.slideshow',
+  potx: 'application/vnd.openxmlformats-officedocument.presentationml.template', pptm: 'application/vnd.ms-powerpoint.presentation.macroEnabled.12',
+  odp: 'application/vnd.oasis.opendocument.presentation', key: 'application/vnd.apple.keynote',
+  pdf: 'application/pdf', doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', csv: 'text/csv', txt: 'text/plain',
+  zip: 'application/zip', rar: 'application/vnd.rar', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', heic: 'image/heic', mp4: 'video/mp4', mov: 'video/quicktime', mp3: 'audio/mpeg'
+};
+const mimeOf = (name, type) => (type && type !== 'application/octet-stream') ? type : (MIME_EXT[String(name || '').split('.').pop().toLowerCase()] || 'application/octet-stream');
 function readFile(file) {
   return new Promise((res, rej) => {
     const r = new FileReader();
-    r.onload = () => res({ name: file.name, mime: file.type || 'application/octet-stream', size: file.size, data: String(r.result).split(',')[1] || '' });
+    r.onload = () => res({ name: file.name, mime: mimeOf(file.name, file.type), size: file.size, data: String(r.result).split(',')[1] || '' });
     r.onerror = () => rej(new Error('Gagal membaca berkas ' + file.name));
     r.readAsDataURL(file);
   });
 }
 
 /* Files */
-const FT = [[/pdf/i, 'PDF', '#ff5e57', '#d93025'], [/msword|wordprocessing|\.docx?\b/i, 'DOC', '#4c8bf5', '#1a5fd0'], [/sheet|excel|csv|\.xlsx?\b/i, 'XLS', '#34c759', '#188038'], [/presentation|powerpoint|\.pptx?\b/i, 'PPT', '#ff9f43', '#e8710a'], [/^image\//i, 'IMG', '#bf5af2', '#8e44ec'], [/^video\//i, 'VID', '#ff375f', '#c2185b'], [/zip|rar|7z|compressed/i, 'ZIP', '#a0a0a8', '#6e6e76'], [/^audio\//i, 'AUD', '#30d1c8', '#00897b']];
+const FT = [[/pdf/i, 'PDF', '#ff5e57', '#d93025'], [/msword|wordprocessing|\.docx?\b/i, 'DOC', '#4c8bf5', '#1a5fd0'], [/sheet|excel|csv|\.xlsx?\b/i, 'XLS', '#34c759', '#188038'], [/presentation|powerpoint|keynote|\.(pptx?|ppsx?|potx?|pptm|odp|key)\b/i, 'PPT', '#ff9f43', '#e8710a'], [/^image\//i, 'IMG', '#bf5af2', '#8e44ec'], [/^video\//i, 'VID', '#ff375f', '#c2185b'], [/zip|rar|7z|compressed/i, 'ZIP', '#a0a0a8', '#6e6e76'], [/^audio\//i, 'AUD', '#30d1c8', '#00897b']];
 function fileType(f) {
   const k = (f.mime || '') + ' ' + (f.name || '');
   for (const t of FT) if (t[0].test(k)) return t;
@@ -782,9 +793,66 @@ function embedUrl(url) {
   if (m) return /\/forms\//.test(m[1]) ? m[1] + '/viewform?embedded=true' : m[1] + '/preview';
   return null;
 }
+/* Unggah berkas. Server Supabase: dikirim per potongan ±3 MB (berkas besar seperti PowerPoint tetap bisa,
+   dengan persentase kemajuan), hasilnya berupa ref yang dikirim bersama formulir. Server lama/demo: dikirim langsung. */
+const UPCACHE = new WeakMap();
+const chunkedUploads = () => !DEMO && isSupabaseApi(S.apiUrl);
+const maxUploadMb = () => chunkedUploads() ? 25 : 10;
+function progressToast(msg) {
+  const host = $('#toasts');
+  if (!host) return { set() {}, done() {} };
+  const el = document.createElement('div');
+  el.className = 'toast info'; el.setAttribute('role', 'status'); el.dataset.progress = '1';
+  el.innerHTML = `<span class="tic">${ic('upload')}</span><span></span>`;
+  const m = el.lastElementChild; m.textContent = msg;
+  host.appendChild(el);
+  return { set(t) { m.textContent = t; }, done() { el.classList.add('out'); setTimeout(() => el.remove(), 420); } };
+}
+const wait = ms => new Promise(r => setTimeout(r, ms));
+async function uploadOne(file, purpose, onPct) {
+  if (UPCACHE.has(file)) { onPct(100); return UPCACHE.get(file); }
+  if (file.size > maxUploadMb() * 1048576) throw new Error('"' + file.name + '" melebihi ' + maxUploadMb() + ' MB');
+  onPct(0);
+  const f = await readFile(file);
+  if (!chunkedUploads()) return f;
+  const b = await api('uploadBegin', { name: f.name, mime: f.mime, size: f.size, purpose });
+  for (let i = 0; i < b.parts; i++) {
+    const data = f.data.slice(i * b.part, (i + 1) * b.part);
+    for (let t = 0; ; t++) {   // jaringan sekolah kadang putus sebentar: ulangi potongan yang sama
+      try { await api('uploadPart', { id: b.id, i, data }, { silent: t < 3 }); break; }
+      catch (e) { if (e.auth || e.shown || t >= 3) throw e; await wait(1500 * (t + 1)); }
+    }
+    onPct(Math.min(95, Math.round((i + 1) / b.parts * 95)));
+  }
+  let r;
+  for (let t = 0; ; t++) {   // menyimpan ke Google Drive bisa agak lama; permintaan ulang aman (tidak tersimpan dua kali)
+    try { r = await api('uploadEnd', { id: b.id }, { silent: true, ms: 145000 }); break; }
+    catch (e) {
+      if (e.auth) throw e;
+      const busy = /^BUSY:/.test(e.message || '');
+      if ((!busy && t >= 2) || t >= 40) { const err = new Error(String(e.message || '').replace(/^BUSY:\s*/, '')); toast(err.message, 'error'); err.shown = true; throw err; }
+      await wait(busy ? 4000 : 2500);
+    }
+  }
+  onPct(100);
+  const ref = { ref: r.ref, name: r.name, size: r.size, mime: r.mime };
+  UPCACHE.set(file, ref);
+  return ref;
+}
+async function uploadFiles(files, purpose) {
+  const out = [], pt = progressToast('Menyiapkan unggahan…');
+  try {
+    for (let k = 0; k < files.length; k++) {
+      const file = files[k], label = (files.length > 1 ? (k + 1) + '/' + files.length + ' · ' : '') + file.name;
+      out.push(await uploadOne(file, purpose, pct => pt.set('Mengunggah ' + label + ' — ' + pct + '%')));
+    }
+  } finally { pt.done(); }
+  return out;
+}
+const forgetUploads = files => files.forEach(f => UPCACHE.delete(f));   // ref sekali pakai: setelah tersimpan, jangan dipakai lagi
 function dropzone(name, o) {
   o = o || {};
-  return `<label class="drop" data-drop="${name}" data-max="${o.max || 1}"><input type="file" ${(o.max || 1) > 1 ? 'multiple' : ''} accept="${esc(o.accept || '')}">${ic('upload')}<b>${esc(o.label || 'Pilih berkas atau seret ke sini')}</b><small>${esc(o.hint || 'Maksimal 10 MB per berkas')}</small></label><div class="files" data-droplist="${name}"></div>`;
+  return `<label class="drop" data-drop="${name}" data-max="${o.max || 1}"><input type="file" ${(o.max || 1) > 1 ? 'multiple' : ''} accept="${esc(o.accept || '')}">${ic('upload')}<b>${esc(o.label || 'Pilih berkas atau seret ke sini')}</b><small>${esc(o.hint || 'PDF, Word, Excel, PowerPoint (.ppt/.pptx), gambar, video · maks ' + maxUploadMb() + ' MB per berkas')}</small></label><div class="files" data-droplist="${name}"></div>`;
 }
 function initDrops(root) {
   $$('.drop:not([data-init])', root).forEach(d => {
@@ -794,7 +862,8 @@ function initDrops(root) {
     const render = () => { list.innerHTML = d._files.map((f, i) => fileRow({ name: f.name, size: f.size, mime: f.type }, `<button type="button" class="btn btn-sm btn-icon" data-rm="${i}" aria-label="Hapus">${ic('x', 'sm')}</button>`)).join(''); };
     const add = fl => {
       Array.from(fl).forEach(f => {
-        if (f.size > 10 * 1048576) { toast('"' + f.name + '" melebihi 10 MB', 'error'); return; }
+        if (f.size > maxUploadMb() * 1048576) { toast('"' + f.name + '" melebihi ' + maxUploadMb() + ' MB', 'error'); return; }
+        if (!f.size) { toast('"' + f.name + '" kosong', 'error'); return; }
         if (max === 1) d._files = [f];
         else if (d._files.length < max) d._files.push(f);
         else toast('Maksimal ' + max + ' berkas', 'error');
@@ -1784,10 +1853,11 @@ function openModuleForm(type, o) {
       if (type === 'forum') p.config = { teacher_only: fv(r, 'teacher_only') };
       if (type === 'file') {
         const files = dropFiles(r, 'upload');
-        if (files[0]) { toast('Mengunggah berkas…', 'info'); p.upload = await readFile(files[0]); }
+        if (files[0]) p.upload = (await uploadFiles([files[0]], 'material'))[0];
         else if (!m) throw new Error('Pilih berkas untuk diunggah.');
       }
       const res = await mutate('saveModule', p);
+      if (type === 'file') forgetUploads(dropFiles(r, 'upload'));
       toast(m ? 'Perubahan disimpan' : (p.config && p.config.exam ? TYPES.exam.name : T.name) + ' ditambahkan');
       if (o.after) await o.after(res);
     }
@@ -2087,8 +2157,9 @@ function openSubmitForm() {
       const payload = { id: d.module.id, text: types.indexOf('text') >= 0 ? edVal(s.el, 'text') : '', keep: Array.from(keep), files: [] };
       if (keep.size + files.length > (cfg.max_files || 3)) throw new Error('Maksimal ' + (cfg.max_files || 3) + ' berkas.');
       if (!payload.text && !keep.size && !files.length) throw new Error('Kiriman masih kosong.');
-      if (files.length) { toast('Mengunggah ' + files.length + ' berkas…', 'info'); for (const f of files) payload.files.push(await readFile(f)); }
+      if (files.length) payload.files = await uploadFiles(files, 'assign');
       await mutate('submitAssign', payload);
+      forgetUploads(files);
       toast('Kiriman berhasil disimpan 🎉');
       await reloadModule();
     }

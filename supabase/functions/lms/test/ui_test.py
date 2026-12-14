@@ -236,6 +236,63 @@ with sync_playwright() as pw:
         no_errors(page, 'guru kiriman')
         ctx.close()
 
+    @test('PowerPoint: siswa unggah .pptx 12 MB (per potongan, ada persentase) + .ppt; guru unggah materi .ppt')
+    def _():
+        import hashlib, os
+        big = os.urandom(12 * 1048576 + 777)
+        AP = api('saveModule', {'type': 'assign', 'course_id': C['id'], 'section_id': SECS[1]['id'], 'title': 'Tugas Presentasi', 'config': {'types': ['file'], 'max_files': 3}, 'max_grade': 100}, G)['id']
+        ctx, page = new_page()
+        login(page, 'siswa3', 'siswa123')
+        visit(page, '/mod/' + AP)
+        page.click('[data-act=subOpen]')
+        page.wait_for_selector('.sheet-wrap.in', timeout=10000)
+        hint = page.inner_text('.sheet-wrap.in .drop')
+        assert 'PowerPoint' in hint and '25 MB' in hint, hint
+        # iPad sering tidak memberi jenis berkas → kosong
+        page.set_input_files('.sheet-wrap.in input[type=file]', files=[
+            {'name': 'Presentasi Kelompok.pptx', 'mimeType': '', 'buffer': big},
+            {'name': 'materi lama.ppt', 'mimeType': '', 'buffer': b'\xd0\xcf\x11\xe0 ppt lama'}])
+        page.wait_for_timeout(400)
+        assert page.locator('.sheet-wrap.in .files .fi:has-text("PPT")').count() == 2, 'ikon PPT di daftar berkas'
+        page.evaluate("window.__pct = []; new MutationObserver(() => { const t = document.querySelector('#toasts [data-progress]'); if (t) window.__pct.push(t.textContent); }).observe(document.querySelector('#toasts'), { subtree: true, childList: true, characterData: true })")
+        page.click('.sheet-wrap.in [data-ok]')
+        page.wait_for_selector('.sheet-wrap', state='detached', timeout=60000)
+        page.wait_for_timeout(800)
+        seen = page.evaluate('window.__pct')
+        assert any('%' in x and 'Presentasi Kelompok.pptx' in x for x in seen), seen[:5]
+        assert any('100%' in x for x in seen), seen[-3:]
+        body = page.inner_text('#view')
+        assert 'Presentasi Kelompok.pptx' in body and 'materi lama.ppt' in body, body[:400]
+        no_errors(page, 'unggah ppt siswa')
+        ctx.close()
+        files = {f[1]['name']: f[1] for f in ctl('state')['drive']['files']}
+        big_f = files['Presentasi Kelompok.pptx']
+        assert big_f['sha'] == hashlib.sha256(big).hexdigest() and big_f['size'] == len(big) and big_f['folder'] == 'Tugas'
+        assert big_f['mime'] == 'application/vnd.openxmlformats-officedocument.presentationml.presentation', big_f['mime']
+        assert files['materi lama.ppt']['mime'] == 'application/vnd.ms-powerpoint'
+        # guru: materi berkas .ppt
+        ctx, page = new_page()
+        login(page, 'guru', 'guru123')
+        visit(page, '/course/' + C['id'])
+        if not page.is_checked('#editSw'):
+            page.locator('#editSw').evaluate('e => { e.checked = true; e.dispatchEvent(new Event("change", { bubbles: true })); }')
+        page.wait_for_selector('[data-act=addActivity]', timeout=8000)
+        page.click('[data-act=addActivity] >> nth=0')
+        page.wait_for_selector('.cho[data-type=file]', timeout=8000); page.wait_for_timeout(400)
+        page.click('.cho[data-type=file]')
+        page.wait_for_selector('.sheet-wrap.in input[type=file]', state='attached', timeout=8000)
+        page.fill('.sheet-wrap.in input[name=title]', 'Slide Bab 2')
+        page.set_input_files('.sheet-wrap.in input[type=file]', files=[{'name': 'Bab 2 Literasi Digital.ppt', 'mimeType': '', 'buffer': os.urandom(3 * 1048576)}])
+        page.click('.sheet-wrap.in [data-ok]')
+        page.wait_for_selector('.sheet-wrap', state='detached', timeout=60000)
+        page.wait_for_timeout(800)
+        assert 'Slide Bab 2' in page.inner_text('#view')
+        mf = [f[1] for f in ctl('state')['drive']['files'] if f[1]['name'] == 'Bab 2 Literasi Digital.ppt']
+        assert mf and mf[0]['folder'] == 'Materi' and mf[0]['mime'] == 'application/vnd.ms-powerpoint', mf
+        no_errors(page, 'unggah ppt guru')
+        ctx.close()
+        api('deleteModule', {'id': AP}, G)
+
     @test('jelajah semua halaman: guru & siswa (desktop dan HP) tanpa galat')
     def _():
         att = api('module', {'id': QZ}, tok('siswa1', 'siswa123'))['attempts'][0]['id']

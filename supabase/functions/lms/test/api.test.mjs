@@ -87,7 +87,7 @@ await test('pemasangan otomatis: ping, settings, admin awal, skema lms', async (
   const g = await (await fetch(API + '?action=settings')).json();
   assert.equal(g.ok, true);
   const tables = await sqlq("select count(*)::int n from information_schema.tables where table_schema='lms'");
-  assert.equal(tables[0].n, 15);
+  assert.equal(tables[0].n, 17);   // 13 tabel data + kv, exam_seen, uploads, upload_parts
   const rls = await sqlq("select count(*)::int n from pg_tables where schemaname='lms' and not rowsecurity");
   assert.equal(rls[0].n, 0, 'semua tabel lms harus RLS aktif');
 });
@@ -280,6 +280,72 @@ await test('Google Drive: pasangkan jembatan, unggah berkas materi, status, URL 
   const st2 = await ok('driveStatus', {}, F.A); assert.equal(st2.ok, false);
   await ok('saveDrive', { url: bridge }, F.A);   // memasangkan lagi dengan rahasia yang sama
   assert.equal((await ok('driveStatus', {}, F.A)).ok, true);
+});
+
+await test('unggah bertahap: PowerPoint 7 MB per potongan → Drive utuh, jenis berkas dikenali, ref sekali pakai & milik sendiri', async () => {
+  const { createHash, randomBytes } = await import('node:crypto');
+  const as = await ok('saveModule', { type: 'assign', course_id: F.c.id, section_id: F.secs[1].id, title: 'Tugas Presentasi', config: { types: ['file'], max_files: 3 }, max_grade: 100 }, F.G);
+  const bytes = randomBytes(7 * 1048576 + 12345), b64 = bytes.toString('base64'), sha = createHash('sha256').update(bytes).digest('hex');
+  // iPad sering mengirim jenis berkas kosong → server menebak dari ekstensi
+  const b = await ok('uploadBegin', { name: 'Presentasi Kelompok 1.pptx', mime: '', size: bytes.length, purpose: 'assign' }, F.T[1]);
+  assert.equal(b.parts, Math.ceil(b64.length / b.part)); assert.equal(b.parts, 3);
+  const piece = (i) => b64.slice(i * b.part, (i + 1) * b.part);
+  await bad('uploadPart', { id: b.id, i: 0, data: piece(0).slice(1) }, F.T[1], /rusak/);
+  await bad('uploadPart', { id: b.id, i: 0, data: '!' + piece(0).slice(1) }, F.T[1], /rusak/);
+  await bad('uploadPart', { id: b.id, i: 3, data: piece(2) }, F.T[1], /tidak valid/);
+  await bad('uploadPart', { id: b.id, i: 0, data: piece(0) }, F.T[2], /tidak ditemukan/);
+  await ok('uploadPart', { id: b.id, i: 2, data: piece(2) }, F.T[1]);       // urutan acak & dikirim ulang tetap aman
+  await ok('uploadPart', { id: b.id, i: 0, data: piece(0) }, F.T[1]);
+  await bad('uploadEnd', { id: b.id }, F.T[1], /belum terkirim/);
+  await ok('uploadPart', { id: b.id, i: 1, data: piece(1) }, F.T[1]);
+  await ok('uploadPart', { id: b.id, i: 1, data: piece(1) }, F.T[1]);
+  const e = await ok('uploadEnd', { id: b.id }, F.T[1]);
+  assert.deepEqual(e, { ref: b.id, name: 'Presentasi Kelompok 1.pptx', size: bytes.length, mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' });
+  assert.deepEqual(await ok('uploadEnd', { id: b.id }, F.T[1]), e, 'diulang → hasil sama, tidak mengunggah dua kali');
+  await bad('submitAssign', { id: as.id, files: [{ ref: b.id }] }, F.T[2], /tidak ditemukan/);
+  const s1 = await ok('submitAssign', { id: as.id, files: [{ ref: b.id }] }, F.T[1]);
+  assert.equal(s1.files.length, 1); assert.equal(s1.files[0].name, 'Presentasi Kelompok 1.pptx');
+  const st = await ctl('state'), df = st.drive.files.find((x) => x[0] === s1.files[0].id)[1];
+  assert.equal(df.sha, sha, 'isi berkas di Drive sama persis'); assert.equal(df.folder, 'Tugas'); assert.equal(df.size, bytes.length);
+  assert.equal(st.drive.files.filter((x) => x[1].sha === sha).length, 1, 'hanya satu salinan di Drive');
+  await bad('submitAssign', { id: as.id, files: [{ ref: b.id }] }, F.T[1], /tidak ditemukan/);   // sekali pakai
+  // .ppt lama (kecil, satu potongan) + kiriman tetap berisi berkas sebelumnya
+  const small = Buffer.from('D0CF11E0 ppt lama');
+  const b2 = await ok('uploadBegin', { name: 'materi.ppt', mime: 'application/octet-stream', size: small.length, purpose: 'assign' }, F.T[1]);
+  assert.equal(b2.parts, 1);
+  await ok('uploadPart', { id: b2.id, i: 0, data: small.toString('base64') }, F.T[1]);
+  assert.equal((await ok('uploadEnd', { id: b2.id }, F.T[1])).mime, 'application/vnd.ms-powerpoint');
+  const s2 = await ok('submitAssign', { id: as.id, files: [{ ref: b2.id }] }, F.T[1]);
+  assert.deepEqual(s2.files.map((f) => f.name), ['Presentasi Kelompok 1.pptx', 'materi.ppt']);
+  // dua permintaan "selesai" bersamaan (mis. koneksi ulang) → tetap satu berkas di Drive
+  const dup = Buffer.from('slide ganda'), b5 = await ok('uploadBegin', { name: 'ganda.pptx', size: dup.length, purpose: 'assign' }, F.T[1]);
+  await ok('uploadPart', { id: b5.id, i: 0, data: dup.toString('base64') }, F.T[1]);
+  const both = await Promise.all([raw('uploadEnd', { id: b5.id }, F.T[1]), raw('uploadEnd', { id: b5.id }, F.T[1]), raw('uploadEnd', { id: b5.id }, F.T[1])]);
+  assert.ok(both.some((r) => r.ok)); both.forEach((r) => assert.ok(r.ok || /^BUSY:/.test(r.error), r.error));
+  assert.equal((await ok('uploadEnd', { id: b5.id }, F.T[1])).ref, b5.id);
+  assert.equal((await ctl('state')).drive.files.filter((x) => x[1].name === 'ganda.pptx').length, 1, 'tidak tersimpan dua kali');
+  // batas & hak
+  await bad('uploadBegin', { name: 'besar.pptx', size: 25 * 1048576 + 1, purpose: 'assign' }, F.T[1], /melebihi 25 MB/);
+  await bad('uploadBegin', { name: 'kosong.pptx', size: 0, purpose: 'assign' }, F.T[1], /kosong/);
+  await bad('uploadBegin', { name: 'x.pptx', size: 10, purpose: 'material' }, F.T[1], /Hanya guru/);
+  // ref tugas tidak bisa dipakai untuk materi (dan sebaliknya)
+  const b3 = await ok('uploadBegin', { name: 'slide.pptx', size: 4, purpose: 'material' }, F.G);
+  await ok('uploadPart', { id: b3.id, i: 0, data: Buffer.from('abcd').toString('base64') }, F.G);
+  await ok('uploadEnd', { id: b3.id }, F.G);
+  const mod = await ok('saveModule', { type: 'file', course_id: F.c.id, section_id: F.secs[1].id, title: 'Slide Bab 1', upload: { ref: b3.id } }, F.G);
+  const mv = await ok('module', { id: mod.id }, F.G);
+  assert.equal(mv.module.config.file.name, 'slide.pptx'); assert.match(mv.module.config.file.mime, /presentationml/);
+  assert.equal((await ctl('state')).drive.files.find((x) => x[0] === mv.module.config.file.id)[1].folder, 'Materi');
+  // unggahan yang tidak pernah dipakai dibersihkan setelah 24 jam (berkas Drive-nya dibuang)
+  const b4 = await ok('uploadBegin', { name: 'lupa.pptx', size: 4, purpose: 'assign' }, F.T[3]);
+  await ok('uploadPart', { id: b4.id, i: 0, data: Buffer.from('lupa').toString('base64') }, F.T[3]);
+  const e4 = await ok('uploadEnd', { id: b4.id }, F.T[3]);
+  const fid = (await ctl('state')).drive.files.find((x) => x[1].name === 'lupa.pptx')[0];
+  await ctl('sql', { q: 'update lms.uploads set created_at = created_at - 2 * 86400000 where id = $1', p: [e4.ref] });
+  await ok('uploadBegin', { name: 'baru.pptx', size: 4, purpose: 'assign' }, F.T[3]);
+  assert.equal((await ctl('state')).drive.files.find((x) => x[0] === fid)[1].trashed, true);
+  assert.equal((await ctl('sql', { q: 'select count(*)::int as n from lms.uploads where id = $1', p: [e4.ref] }))[0].n, 0);
+  await ok('deleteModule', { id: as.id }, F.G); await ok('deleteModule', { id: mod.id }, F.G);
 });
 
 await test('tugas: kirim teks+berkas, ganti berkas (lama dibuang), dinilai → terkunci, terlambat ditolak', async () => {

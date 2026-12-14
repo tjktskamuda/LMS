@@ -15,7 +15,7 @@
  *  Berkas ini dibuat oleh build.mjs dari folder src/. Jangan sunting index.ts langsung.
  * ============================================================================
  */
-export const VERSION = '3.3.0';
+export const VERSION = '3.4.0';
 
 export function createLms(deps) {
   const sql = deps.sql;
@@ -26,7 +26,8 @@ export function createLms(deps) {
 
   const CONFIG = {
     UPLOAD_FOLDER: 'LMS Sekolah - Unggahan',
-    MAX_UPLOAD_MB: 10,                // batas ukuran per berkas
+    MAX_UPLOAD_MB: 25,                // batas ukuran per berkas (sama dengan batas jembatan Drive.gs)
+    UPLOAD_PART_B64: 4 * 1048576,     // unggah bertahap: 4 MB teks base64 (= 3 MB data) per potongan
     QUIZ_HEARTBEAT_SEC: 30,           // kuis berwaktu: perangkat siswa melapor ke server tiap N detik
     QUIZ_OFFLINE_SEC: 75,             // tanpa laporan lebih dari N detik = dianggap terputus (waktu dijeda)
     VERSION: VERSION

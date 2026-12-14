@@ -60,8 +60,8 @@
       if (uploads.length && types.indexOf('file') < 0) fail_('Tugas ini tidak menerima unggahan berkas.');
       if (files.length + uploads.length > maxFiles) fail_('Maksimal ' + maxFiles + ' berkas per kiriman.');
       if (!hasContent_(text) && !files.length && !uploads.length) fail_('Kiriman masih kosong. Tulis jawaban atau unggah berkas.');
-      uploads.forEach(function (f) { checkUpload_(f); });
-      for (const f of uploads) files.push(await saveUpload_(f, 'Tugas'));
+      uploads.forEach(function (f) { if (!(f && f.ref)) checkUpload_(f); });
+      for (const f of uploads) files.push(f && f.ref ? await takeUpload_(u, f.ref, 'assign') : await saveUpload_(f, 'Tugas'));
       for (const f of removed) await trashFile_(f.id);
       const rec = { text: text, files: JSON.stringify(files), status: 'submitted', submitted_at: now_() };
       const out = s ? await DB.update('Submissions', s.id, rec)

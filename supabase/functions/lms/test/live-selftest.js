@@ -15,6 +15,10 @@ async function purgeTestData(sql, env) {
   const ids = users.map((u) => u.id);
   if (ids.length) {
     for (const t of ['enrolments', 'completions', 'submissions', 'attempts']) await sql.unsafe('delete from lms.' + t + ' where user_id = any($1::text[])', [ids]);
+    try {
+      await sql.unsafe('delete from lms.upload_parts where upload_id in (select id from lms.uploads where user_id = any($1::text[]))', [ids]);
+      await sql.unsafe('delete from lms.uploads where user_id = any($1::text[])', [ids]);
+    } catch (e) { /* skema lama tanpa tabel unggahan */ }
     await sql`delete from lms.users where id = any(${ids}::text[])`;
   }
   await sql`delete from lms.kv where k ~ '^(fail|exam)_(zt[0-9a-f]{6}|uzt)'`;
@@ -71,7 +75,7 @@ async function liveSelftest(sql, env, lms, fnUrl) {
     const o = await fetch(FN, { method: 'OPTIONS', headers: { Origin: 'https://tjktskamuda.github.io', 'Access-Control-Request-Method': 'POST' } });
     yes(o.status === 204 && o.headers.get('access-control-allow-origin') === '*', 'CORS ' + o.status);
     const t = await sql`select count(*)::int n from information_schema.tables where table_schema = 'lms'`;
-    eq(t[0].n, 15, 'tabel skema lms');
+    eq(t[0].n, 17, 'tabel skema lms');
     const r = await sql`select count(*)::int n from pg_tables where schemaname = 'lms' and not rowsecurity`;
     eq(r[0].n, 0, 'RLS');
   });
@@ -234,6 +238,28 @@ async function liveSelftest(sql, env, lms, fnUrl) {
     await bad('setAccess', { kind: 'module', id: pg.id, mode: 'only', users: [] }, S.tok.guru, /minimal satu siswa/);
     await bad('setAccess', { kind: 'module', id: pg.id, mode: 'all' }, S.tok.s1, /guru/);
     await ok('deleteSection', { id: sec.id }, S.tok.guru);
+  });
+
+  await step('unggah bertahap 24 MB per potongan → Google Drive asli (berkas uji langsung dibuang)', async () => {
+    if (!(await ok('settings', {})).drive) { log.push('   Google Drive belum dipasangkan — langkah dilewati'); return; }
+    const size = 24 * 1048576, b64 = 'A'.repeat(Math.ceil(size / 3) * 4);   // isi nol: murah dibuat
+    const b = await ok('uploadBegin', { name: tag + '-uji-unggah.pptx', mime: '', size, purpose: 'assign' }, S.tok.s1);
+    eq(b.parts, Math.ceil(b64.length / b.part), 'jumlah potongan');
+    for (let i = 0; i < b.parts; i++) await ok('uploadPart', { id: b.id, i, data: b64.slice(i * b.part, (i + 1) * b.part) }, S.tok.s1);
+    let e = null;
+    for (let t = 0; t < 40 && !e; t++) {
+      const j = await call('uploadEnd', { id: b.id }, S.tok.s1);
+      if (j.ok) e = j.data;
+      else if (!/^BUSY:/.test(j.error)) throw new Error('uploadEnd: ' + j.error);
+      else await new Promise((z) => setTimeout(z, 4000));
+    }
+    yes(e, 'uploadEnd selesai');
+    eq(e.size, size, 'ukuran di Drive');
+    eq(e.mime, 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'jenis berkas');
+    // berkas uji dibuang: ditandai kedaluwarsa → pembersihan otomatis memindahkannya ke sampah Drive
+    await sql.unsafe('update lms.uploads set created_at = created_at - 2 * 86400000 where id = $1', [b.id]);
+    await ok('uploadBegin', { name: tag + '-x.pptx', size: 4, purpose: 'assign' }, S.tok.s1);
+    eq((await sql.unsafe('select count(*)::int as n from lms.uploads where id = $1', [b.id]))[0].n, 0, 'dibersihkan');
   });
 
   await step('beban: 40 simpan jawaban serentak (6 siswa) + 6 mulai serentak — tanpa galat & tanpa percobaan ganda', async () => {

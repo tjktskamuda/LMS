@@ -21,7 +21,7 @@ import postgres from 'npm:postgres@3.4.5';
  *  Berkas ini dibuat oleh build.mjs dari folder src/. Jangan sunting index.ts langsung.
  * ============================================================================
  */
-const VERSION = '3.3.0';
+const VERSION = '3.4.0';
 
 function createLms(deps) {
   const sql = deps.sql;
@@ -32,7 +32,8 @@ function createLms(deps) {
 
   const CONFIG = {
     UPLOAD_FOLDER: 'LMS Sekolah - Unggahan',
-    MAX_UPLOAD_MB: 10,                // batas ukuran per berkas
+    MAX_UPLOAD_MB: 25,                // batas ukuran per berkas (sama dengan batas jembatan Drive.gs)
+    UPLOAD_PART_B64: 4 * 1048576,     // unggah bertahap: 4 MB teks base64 (= 3 MB data) per potongan
     QUIZ_HEARTBEAT_SEC: 30,           // kuis berwaktu: perangkat siswa melapor ke server tiap N detik
     QUIZ_OFFLINE_SEC: 75,             // tanpa laporan lebih dari N detik = dianggap terputus (waktu dijeda)
     VERSION: VERSION
@@ -143,7 +144,7 @@ function createLms(deps) {
   };
   const PGTYPE = { t: 'text', n: 'double precision', b: 'boolean', j: 'jsonb' };
   const CAST = { t: 'text', n: 'float8', b: 'boolean', j: 'text::jsonb' };   // jsonb dikirim sebagai teks JSON
-  const SCHEMA_VERSION = '3.2';
+  const SCHEMA_VERSION = '3.3';
 
   function schemaSql_() {
     const out = ['create schema if not exists lms;'];
@@ -180,6 +181,12 @@ function createLms(deps) {
       'create index if not exists completions_user_ix on lms.completions (user_id);',
       'create index if not exists announcements_course_ix on lms.announcements (course_id);',
       // cache sementara (pengganti CacheService): kunci → nilai dengan masa berlaku
+      // unggah bertahap: berkas besar dikirim per potongan, lalu digabung & disimpan ke Google Drive
+      'create table if not exists lms.uploads (id text primary key, user_id text not null, name text, mime text, size bigint, purpose text, parts int, file jsonb, created_at double precision);',
+      'create index if not exists uploads_user_ix on lms.uploads (user_id, created_at);',
+      'alter table lms.uploads enable row level security;',
+      'create table if not exists lms.upload_parts (upload_id text not null, idx int not null, data text not null, primary key (upload_id, idx));',
+      'alter table lms.upload_parts enable row level security;',
       'create table if not exists lms.kv (k text primary key, v text, exp double precision);',
       'alter table lms.kv enable row level security;',
       // laporan "masih online" peserta ujian (untuk membedakan terputus sendirian vs gangguan bersama)
@@ -1255,7 +1262,8 @@ function createLms(deps) {
       const old = m ? json_(m.config, {}) : {};
       const cfg = buildConfig_(type, p.config);
       if (type === 'file') {
-        if (p.upload && p.upload.data) cfg.file = await saveUpload_(p.upload, 'Materi');
+        if (p.upload && p.upload.ref) cfg.file = await takeUpload_(u, p.upload.ref, 'material');
+        else if (p.upload && p.upload.data) cfg.file = await saveUpload_(p.upload, 'Materi');
         else if (old.file) cfg.file = old.file;
         if (!cfg.file) fail_('Pilih berkas untuk diunggah.');
       }
@@ -1445,8 +1453,8 @@ function createLms(deps) {
       if (uploads.length && types.indexOf('file') < 0) fail_('Tugas ini tidak menerima unggahan berkas.');
       if (files.length + uploads.length > maxFiles) fail_('Maksimal ' + maxFiles + ' berkas per kiriman.');
       if (!hasContent_(text) && !files.length && !uploads.length) fail_('Kiriman masih kosong. Tulis jawaban atau unggah berkas.');
-      uploads.forEach(function (f) { checkUpload_(f); });
-      for (const f of uploads) files.push(await saveUpload_(f, 'Tugas'));
+      uploads.forEach(function (f) { if (!(f && f.ref)) checkUpload_(f); });
+      for (const f of uploads) files.push(f && f.ref ? await takeUpload_(u, f.ref, 'assign') : await saveUpload_(f, 'Tugas'));
       for (const f of removed) await trashFile_(f.id);
       const rec = { text: text, files: JSON.stringify(files), status: 'submitted', submitted_at: now_() };
       const out = s ? await DB.update('Submissions', s.id, rec)
@@ -2883,9 +2891,31 @@ function createLms(deps) {
       if (b.size > (maxMb || CONFIG.MAX_UPLOAD_MB) * 1048576) fail_('Ukuran berkas "' + name + '" melebihi ' + (maxMb || CONFIG.MAX_UPLOAD_MB) + ' MB.');
       return { name: name, b: b };
     }
+    /* Jenis berkas dari ekstensi bila perangkat tidak mengirimkannya (sering terjadi pada iPad/HP untuk .ppt/.pptx),
+       supaya Google Drive mengenali berkas & pratinjaunya tampil. */
+    const MIME_BY_EXT = {
+      ppt: 'application/vnd.ms-powerpoint', pps: 'application/vnd.ms-powerpoint', pot: 'application/vnd.ms-powerpoint',
+      pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      ppsx: 'application/vnd.openxmlformats-officedocument.presentationml.slideshow',
+      potx: 'application/vnd.openxmlformats-officedocument.presentationml.template',
+      pptm: 'application/vnd.ms-powerpoint.presentation.macroEnabled.12',
+      odp: 'application/vnd.oasis.opendocument.presentation', key: 'application/vnd.apple.keynote',
+      pdf: 'application/pdf', doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', csv: 'text/csv', txt: 'text/plain',
+      odt: 'application/vnd.oasis.opendocument.text', ods: 'application/vnd.oasis.opendocument.spreadsheet',
+      zip: 'application/zip', rar: 'application/vnd.rar', '7z': 'application/x-7z-compressed',
+      png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', heic: 'image/heic',
+      mp4: 'video/mp4', mov: 'video/quicktime', mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav'
+    };
+    function mimeOf_(name, mime) {
+      mime = str_(mime).trim().slice(0, 120);
+      if (mime && mime !== 'application/octet-stream') return mime;
+      const ext = (str_(name).split('.').pop() || '').toLowerCase();
+      return MIME_BY_EXT[ext] || 'application/octet-stream';
+    }
     async function saveUpload_(f, sub, maxMb) {
       const c = checkUpload_(f, maxMb);
-      const d = await driveCall_('upload', { name: c.name, mime: str_(f.mime).slice(0, 120) || 'application/octet-stream', data: c.b.b64, folder: sub || '' });
+      const d = await driveCall_('upload', { name: c.name, mime: mimeOf_(c.name, f.mime), data: c.b.b64, folder: sub || '' });
       if (!d || !d.id) fail_('Gagal menyimpan berkas ke Google Drive.');
       return { id: d.id, name: d.name || c.name, mime: d.mime || f.mime || '', size: num_(d.size, c.b.size), url: d.url || ('https://drive.google.com/file/d/' + d.id + '/view') };
     }
@@ -2894,6 +2924,85 @@ function createLms(deps) {
     async function actUploadImage_(ctx, p) {
       if (!/^image\//.test(str_(p.mime))) fail_('Hanya berkas gambar yang dapat disisipkan.');
       return saveUpload_(p, 'Gambar', 5);
+    }
+
+    /* ---------------------------------------------------------------- unggah bertahap (berkas besar, mis. PowerPoint)
+       Gerbang Supabase menolak satu permintaan yang sangat besar, jadi berkas dikirim per potongan (±3 MB):
+       uploadBegin → uploadPart × n → uploadEnd (digabung & disimpan ke Google Drive) → { ref }.
+       ref lalu dipakai oleh submitAssign (files: [{ ref }]) atau saveModule (upload: { ref }). */
+    const UPLOAD_FOLDER_BY_PURPOSE = { assign: 'Tugas', material: 'Materi' };
+    async function ownUpload_(u, id) {
+      const r = (await DB.run('select * from lms.uploads where id = $1', [str_(id)]))[0];
+      if (!r || r.user_id !== u.id) fail_('Unggahan tidak ditemukan atau sudah kedaluwarsa. Pilih berkasnya lagi.');
+      return r;
+    }
+    async function cleanupUploads_() {
+      const old = await DB.run('select id, file from lms.uploads where created_at < $1 limit 20', [now_() - 864e5]);
+      for (const r of old) {
+        const f = json_(r.file, null);
+        if (f && f.id) { try { await trashFile_(f.id); } catch (e) { /* tetap dibersihkan */ } }
+        await DB.run('delete from lms.upload_parts where upload_id = $1', [r.id]);
+        await DB.run('delete from lms.uploads where id = $1', [r.id]);
+      }
+    }
+    async function actUploadBegin_(ctx, p) {
+      const u = ctx.user, purpose = p.purpose === 'material' ? 'material' : 'assign';
+      if (purpose === 'material' && u.role === 'student') fail_('Hanya guru yang dapat mengunggah materi.');
+      const name = str_(p.name).replace(/[\\/:*?"<>|]+/g, '_').slice(0, 150) || 'berkas';
+      const size = Math.floor(num_(p.size, 0));
+      if (!(size > 0)) fail_('Berkas "' + name + '" kosong.');
+      if (size > CONFIG.MAX_UPLOAD_MB * 1048576) fail_('Ukuran berkas "' + name + '" melebihi ' + CONFIG.MAX_UPLOAD_MB + ' MB.');
+      try { await cleanupUploads_(); } catch (e) { logErr('cleanupUploads', e && e.message); }
+      const recent = (await DB.run('select count(*)::int as n from lms.uploads where user_id = $1 and created_at > $2', [u.id, now_() - 3600e3]))[0].n;
+      if (recent >= 40) fail_('Terlalu banyak unggahan dalam satu jam. Coba lagi nanti.');
+      const id = uid_('up'), b64len = Math.ceil(size / 3) * 4, parts = Math.ceil(b64len / CONFIG.UPLOAD_PART_B64);
+      await DB.run('insert into lms.uploads (id, user_id, name, mime, size, purpose, parts, created_at) values ($1, $2, $3, $4, $5, $6, $7, $8)',
+        [id, u.id, name, mimeOf_(name, p.mime), size, purpose, parts, now_()]);
+      return { id: id, part: CONFIG.UPLOAD_PART_B64, parts: parts };
+    }
+    async function actUploadPart_(ctx, p) {
+      const up = await ownUpload_(ctx.user, p.id);
+      if (json_(up.file, null)) return { i: num_(p.i) };   // sudah digabung / sedang disimpan: potongan tidak berubah lagi
+      const i = Math.floor(num_(p.i, -1)), parts = num_(up.parts);
+      if (!(i >= 0 && i < parts)) fail_('Potongan berkas tidak valid.');
+      const total = Math.ceil(num_(up.size) / 3) * 4, want = i < parts - 1 ? CONFIG.UPLOAD_PART_B64 : total - CONFIG.UPLOAD_PART_B64 * (parts - 1);
+      const d = String(p.data || '');
+      if (d.length !== want || !/^[A-Za-z0-9+/]*={0,2}$/.test(d)) fail_('Potongan berkas rusak saat dikirim. Coba unggah ulang.');
+      await DB.run('insert into lms.upload_parts (upload_id, idx, data) values ($1, $2, $3) on conflict (upload_id, idx) do update set data = excluded.data', [up.id, i, d]);
+      return { i: i };
+    }
+    async function actUploadEnd_(ctx, p) {
+      const up = await ownUpload_(ctx.user, p.id), done = json_(up.file, null);
+      const brief = function (f) { return { ref: up.id, name: f.name, size: num_(f.size), mime: f.mime }; };
+      if (done && done.id) return brief(done);   // diulang (mis. koneksi putus setelah selesai) → hasil yang sama
+      const rows = await DB.run('select idx, data from lms.upload_parts where upload_id = $1 order by idx', [up.id]);
+      if (rows.length !== num_(up.parts) || rows.some(function (r, k) { return Number(r.idx) !== k; })) fail_('Sebagian berkas belum terkirim. Coba unggah ulang.');
+      const b64 = rows.map(function (r) { return r.data; }).join('');
+      const c = checkUpload_({ name: up.name, data: b64 }, CONFIG.MAX_UPLOAD_MB);
+      if (c.b.size !== num_(up.size)) fail_('Ukuran berkas tidak cocok. Coba unggah ulang.');
+      // klaim: hanya satu permintaan yang menyimpan ke Drive (permintaan ulang saat masih diproses menunggu)
+      const t = now_();
+      const claim = await DB.run('update lms.uploads set file = $2::text::jsonb where id = $1 and (file is null or (file->>\'id\' is null and coalesce((file->>\'saving\')::float8, 0) < $3)) returning id',
+        [up.id, JSON.stringify({ saving: t }), t - 170000]);
+      if (!claim.length) {
+        const again = json_((await DB.run('select file from lms.uploads where id = $1', [up.id]))[0].file, null);
+        if (again && again.id) return brief(again);
+        fail_('BUSY: Berkas masih diproses. Tunggu sebentar.');
+      }
+      let f;
+      try { f = await saveUpload_({ name: up.name, mime: up.mime, data: b64 }, UPLOAD_FOLDER_BY_PURPOSE[up.purpose] || 'Tugas', CONFIG.MAX_UPLOAD_MB); }
+      catch (e) { await DB.run('update lms.uploads set file = null where id = $1', [up.id]); throw e; }
+      await DB.run('update lms.uploads set file = $2::text::jsonb where id = $1', [up.id, JSON.stringify(f)]);
+      await DB.run('delete from lms.upload_parts where upload_id = $1', [up.id]);
+      return brief(f);
+    }
+    /** Ambil hasil unggah bertahap milik pengguna (sekali pakai). */
+    async function takeUpload_(u, ref, purpose) {
+      const up = await ownUpload_(u, ref), f = json_(up.file, null);
+      if (!f || !f.id) fail_('Berkas "' + up.name + '" belum selesai diunggah. Coba lagi.');
+      if (up.purpose !== purpose) fail_('Unggahan tidak valid untuk tujuan ini.');
+      await DB.run('delete from lms.uploads where id = $1', [up.id]);
+      return f;
     }
 
     /** Admin: status & penghubungan jembatan Google Drive. */
@@ -3030,6 +3139,9 @@ function createLms(deps) {
       moveModule: { w: true, lock: 'global', fn: actMoveModule_ },
       toggleModule: { w: true, lock: 'global', fn: actToggleModule_ },
       setAccess: { w: true, lock: 'global', fn: actSetAccess_ },
+      uploadBegin: { fn: actUploadBegin_ },     // tanpa transaksi: potongan & penyimpanan ke Drive bisa lama
+      uploadPart: { fn: actUploadPart_ },
+      uploadEnd: { fn: actUploadEnd_ },
       duplicateModule: { w: true, lock: 'global', fn: actDuplicateModule_ },
       toggleCompletion: { w: true, fn: actToggleCompletion_ },
       module: { fn: actModule_ },

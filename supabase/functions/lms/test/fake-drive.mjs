@@ -1,5 +1,6 @@
 // Tiruan jembatan Apps Script (Drive.gs) untuk uji lokal: pair, ping, upload, trash — perilakunya sama dengan Drive.gs.
 import http from 'node:http';
+import { createHash } from 'node:crypto';
 
 export async function startDrive({ port }) {
   const S = { secret: '', api: '', files: new Map(), seq: 0, calls: [], sheets: null };
@@ -18,7 +19,7 @@ export async function startDrive({ port }) {
     if (b.op === 'upload') {
       const bytes = Buffer.from(String(b.data || ''), 'base64');
       const id = 'f' + (++S.seq) + 'x' + Date.now().toString(36);
-      S.files.set(id, { name: b.name, mime: b.mime, size: bytes.length, folder: b.folder, trashed: false });
+      S.files.set(id, { name: b.name, mime: b.mime, size: bytes.length, folder: b.folder, trashed: false, sha: createHash('sha256').update(bytes).digest('hex') });
       return send({ ok: true, data: { id, name: b.name, mime: b.mime, size: bytes.length, url: 'https://drive.google.com/file/d/' + id + '/view' } });
     }
     if (b.op === 'trash') { const f = S.files.get(b.id); if (!f) return send({ ok: true, data: false }); f.trashed = true; return send({ ok: true, data: true }); }

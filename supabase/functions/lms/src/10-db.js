@@ -25,7 +25,7 @@
   };
   const PGTYPE = { t: 'text', n: 'double precision', b: 'boolean', j: 'jsonb' };
   const CAST = { t: 'text', n: 'float8', b: 'boolean', j: 'text::jsonb' };   // jsonb dikirim sebagai teks JSON
-  const SCHEMA_VERSION = '3.2';
+  const SCHEMA_VERSION = '3.3';
 
   function schemaSql_() {
     const out = ['create schema if not exists lms;'];
@@ -62,6 +62,12 @@
       'create index if not exists completions_user_ix on lms.completions (user_id);',
       'create index if not exists announcements_course_ix on lms.announcements (course_id);',
       // cache sementara (pengganti CacheService): kunci → nilai dengan masa berlaku
+      // unggah bertahap: berkas besar dikirim per potongan, lalu digabung & disimpan ke Google Drive
+      'create table if not exists lms.uploads (id text primary key, user_id text not null, name text, mime text, size bigint, purpose text, parts int, file jsonb, created_at double precision);',
+      'create index if not exists uploads_user_ix on lms.uploads (user_id, created_at);',
+      'alter table lms.uploads enable row level security;',
+      'create table if not exists lms.upload_parts (upload_id text not null, idx int not null, data text not null, primary key (upload_id, idx));',
+      'alter table lms.upload_parts enable row level security;',
       'create table if not exists lms.kv (k text primary key, v text, exp double precision);',
       'alter table lms.kv enable row level security;',
       // laporan "masih online" peserta ujian (untuk membedakan terputus sendirian vs gangguan bersama)

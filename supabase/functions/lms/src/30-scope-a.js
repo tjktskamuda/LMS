@@ -710,7 +710,8 @@
       const old = m ? json_(m.config, {}) : {};
       const cfg = buildConfig_(type, p.config);
       if (type === 'file') {
-        if (p.upload && p.upload.data) cfg.file = await saveUpload_(p.upload, 'Materi');
+        if (p.upload && p.upload.ref) cfg.file = await takeUpload_(u, p.upload.ref, 'material');
+        else if (p.upload && p.upload.data) cfg.file = await saveUpload_(p.upload, 'Materi');
         else if (old.file) cfg.file = old.file;
         if (!cfg.file) fail_('Pilih berkas untuk diunggah.');
       }

@@ -8,7 +8,7 @@ Learning Management System bergaya Moodle untuk sekolah, dengan tampilan **kaca 
 | Login | **Supabase Auth** | akun dibuat otomatis oleh LMS |
 | Backend API | **Supabase Edge Function** `lms` (Deno) | [`supabase/functions/lms/`](supabase/functions/lms/) |
 | Database | **Supabase PostgreSQL** | skema `lms`, dibuat otomatis |
-| Berkas unggahan | **Google Drive** sekolah | lewat jembatan Apps Script [`backend/Drive.gs`](backend/Drive.gs) |
+| Berkas unggahan | **Google Drive** sekolah | lewat jembatan Apps Script [`backend/Drive.gs`](backend/Drive.gs); semua jenis berkas termasuk PowerPoint (.ppt/.pptx), maks 25 MB per berkas, dikirim per potongan ±3 MB dengan persentase |
 
 ```
 GitHub Pages  ⇄  Supabase (Auth · Edge Function "lms" · PostgreSQL)  ⇄  Google Drive (Drive.gs)

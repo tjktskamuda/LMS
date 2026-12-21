@@ -1,5 +1,5 @@
 /* ==========================================================================
-   LMS SEKOLAH — Aplikasi frontend (SPA) · versi 3.4.0
+   LMS SEKOLAH — Aplikasi frontend (SPA) · versi 3.4.1
    Di-hosting di GitHub Pages, berkomunikasi dengan backend Supabase Edge Function "lms"
    (assets/js/config.js → API_URL) melalui fetch() JSON. Database: Supabase PostgreSQL,
    login: Supabase Auth, berkas: Google Drive (lewat jembatan Apps Script).
@@ -8,7 +8,7 @@
 (function () {
 'use strict';
 window.__LMS_LOADED = true;
-const APP_VERSION = '3.4.0';
+const APP_VERSION = '3.4.1';
 const MIN_API = '2.6.0';
 const TAB_ID = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);   // identitas tab ini (mode ujian: satu perangkat/tab)
 const markReady = () => { window.__LMS_READY = true; };
@@ -196,22 +196,9 @@ const GLWALL = (window.GlassGL && window.GlassGL.walls) || {};   // wallpaper be
 const USER_COLORS = ['#007AFF', '#5856D6', '#AF52DE', '#FF2D55', '#FF9500', '#34C759', '#30B0C7', '#FF3B30', '#5AC8FA', '#A2845E'];
 
 function hashStr(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
-function rng(seed) { let s = seed || 7; return () => { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; return ((s >>> 0) % 10000) / 10000; }; }
 function coverSVG(id, idx) {
-  const c = COVERS[(+idx || 0) % COVERS.length], r = rng(hashStr(String(id))), g = uid(), style = hashStr(String(id) + '#') % 3;
-  let sh = '';
-  if (style === 0) {
-    for (let i = 0; i < 7; i++) sh += `<circle cx="${(r() * 400) | 0}" cy="${(r() * 170) | 0}" r="${(18 + r() * 70) | 0}" fill="#fff" fill-opacity="${(.06 + r() * .14).toFixed(2)}"/>`;
-  } else if (style === 1) {
-    const cx = (290 + r() * 90) | 0, cy = (20 + r() * 120) | 0;
-    for (let i = 1; i <= 7; i++) sh += `<circle cx="${cx}" cy="${cy}" r="${i * 26}" fill="none" stroke="#fff" stroke-opacity="${(.24 - i * .025).toFixed(3)}" stroke-width="11"/>`;
-  } else {
-    for (let i = 0; i < 9; i++) {
-      const x = (r() * 420 - 20) | 0, y = (r() * 180 - 10) | 0, s = (18 + r() * 44) | 0;
-      sh += `<path d="M${x} ${y + s}L${x + s / 2} ${y}L${x + s} ${y + s}Z" fill="#fff" fill-opacity="${(.07 + r() * .15).toFixed(2)}" transform="rotate(${(r() * 60 - 30) | 0} ${x} ${y})"/>`;
-    }
-  }
-  return `<svg viewBox="0 0 400 170" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><defs><linearGradient id="${g}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${c[0]}"/><stop offset="1" stop-color="${c[1]}"/></linearGradient><radialGradient id="${g}h" cx=".15" cy="0" r="1"><stop offset="0" stop-color="#fff" stop-opacity=".38"/><stop offset=".6" stop-color="#fff" stop-opacity="0"/></radialGradient></defs><rect width="400" height="170" fill="url(#${g})"/>${sh}<rect width="400" height="170" fill="url(#${g}h)"/></svg>`;
+  const c = COVERS[(+idx || 0) % COVERS.length], g = uid();
+  return `<svg viewBox="0 0 400 170" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><defs><linearGradient id="${g}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${c[0]}"/><stop offset="1" stop-color="${c[1]}"/></linearGradient><radialGradient id="${g}h" cx=".15" cy="0" r="1"><stop offset="0" stop-color="#fff" stop-opacity=".3"/><stop offset=".6" stop-color="#fff" stop-opacity="0"/></radialGradient></defs><rect width="400" height="170" fill="url(#${g})"/><rect width="400" height="170" fill="url(#${g}h)"/></svg>`;
 }
 function initials(n) {
   const p = String(n || '?').replace(/[^\p{L}\p{N}\s]/gu, ' ').trim().split(/\s+/);
@@ -1164,7 +1151,7 @@ function showLogin(msg) {
     e.preventDefault();
     const btn = $('button[type=submit]', rf), err = $('#regErr');
     btn.classList.add('busy'); err.classList.add('hidden');
-    try { const r = await call('register', { name: rf.name.value, kelas: rf.kelas.value, nisn: rf.nisn.value, username: rf.username.value, password: rf.password.value }); onLoggedIn(r); toast('Akun berhasil dibuat. Selamat datang!'); }
+    try { const r = await call('register', { name: rf.name.value, kelas: rf.kelas.value, nisn: rf.nisn.value, username: rf.username.value, password: rf.password.value }); onLoggedIn(r); toast('Akun berhasil dibuat'); }
     catch (ex) { err.textContent = ex.message; err.classList.remove('hidden'); shakeIt($('.login-card')); }
     finally { btn.classList.remove('busy'); }
   });
@@ -1352,17 +1339,25 @@ async function route() {
    DASBOR
    ========================================================================== */
 function tile(icon, c, val, label, goTo, suffix) {
-  return `<div class="tile glass" ${goTo ? `data-go="${goTo}"` : ''}><div class="ti" style="--c1:${c[0]};--c2:${c[1]}">${ic(icon)}</div><div><div class="tv"><span data-count="${+val || 0}">0</span>${suffix || ''}</div><div class="tl">${esc(label)}</div></div></div>`;
+  const tone = +val > 0 ? (/^(Terlambat|Baris dilewati)$/.test(label) ? 'warn' : /^Perlu dinilai$/.test(label) ? 'attn' : '') : '';
+  return `<div class="tile glass ${tone}" ${goTo ? `data-go="${goTo}"` : ''}><div><div class="tl">${esc(label)}</div><div class="tv"><span data-count="${+val || 0}">0</span>${suffix || ''}</div></div></div>`;
 }
 async function pageDashboard() {
   setChrome({ title: 'Dasbor' });
   await swr('dash', 'dashboard', {}, (d, c, refresh) => renderDashboard(d, !refresh), () => skel('dash'));
 }
+/* Nama panggilan untuk sapaan: "M Akbar Ramadhan, S.Kom" → "Akbar", "Bu Rina" → "Rina". */
+const HONOR = /^(bu|ibu|pak|bapak|bpk|sdr|sdri|kak|mr|mrs|ms|dr|drs|dra|ir|prof|h|hj|ust|ustadz|ustadzah)\.?$/i;
+function callName(name) {
+  const words = String(name || '').split(',')[0].trim().split(/\s+/).filter(Boolean);
+  const w = words.find(x => !HONOR.test(x) && x.replace(/\./g, '').length > 1 && !/\.$/.test(x));
+  return w || words[words.length - 1] || '';
+}
 function renderDashboard(d, anim) {
   S.dash = d;
   const u = S.user, st = d.stats || {}, hr = new Date().getHours();
   const greet = hr < 11 ? 'Selamat pagi' : hr < 15 ? 'Selamat siang' : hr < 18 ? 'Selamat sore' : 'Selamat malam';
-  const first = String(u.name).split(/[\s,]+/)[0];
+  const first = callName(u.name);
   const tiles = [];
   if (u.role === 'admin') {
     tiles.push(tile('users', ['#64d2ff', '#007aff'], st.users, 'Pengguna', '/admin/users'), tile('book', ['#ffb35c', '#ff7a1f'], st.courses, 'Mapel', '/admin/courses'), tile('grad', ['#5ee07f', '#1aa84a'], st.students, 'Siswa', '/admin/users'), tile('inbox', ['#ff7aa2', '#f2245c'], st.toGrade, 'Perlu dinilai'));
@@ -1378,7 +1373,7 @@ function renderDashboard(d, anim) {
   const evs = d.timeline.map(t => ({ time: t.due, type: t.type, title: t.title, kind: 'due' }));
   const now = new Date();
   setView(`
-    <div class="ph"><div><div class="eyebrow">${esc(fLong(Date.now()))}</div><h1>${greet}, ${esc(first)} 👋</h1><p>${u.role === 'student' ? 'Berikut ringkasan belajar Anda hari ini.' : 'Berikut ringkasan kelas yang Anda ampu.'}</p></div>
+    <div class="ph"><div><div class="eyebrow">${esc(fLong(Date.now()))}</div><h1>${greet}${first ? ', ' + esc(first) : ''}</h1><p>${u.role === 'student' ? 'Berikut ringkasan belajar Anda hari ini.' : 'Berikut ringkasan kelas yang Anda ampu.'}</p></div>
       <div class="ph-actions">${canCreate ? `<button class="btn btn-primary" data-act="newCourse">${ic('plus', 'sm')} Mapel baru</button>` : `<button class="btn btn-glass" data-go="/catalog">${ic('layers', 'sm')} Katalog mapel</button>`}</div></div>
     ${openQuizHTML(d.openQuizzes)}${u.role !== 'student' ? serverOldHTML() : ''}
     <div class="grid g4 stg">${tiles.join('')}</div>
@@ -1408,7 +1403,7 @@ function openQuizHTML(list) {
 function timelineHTML(items) {
   const now = Date.now(), f = S.tl;
   const list = items.filter(t => f === 'over' ? t.overdue : f === '7' ? (!t.overdue && t.due - now < 7 * 864e5) : f === '30' ? (!t.overdue && t.due - now < 30 * 864e5) : true);
-  if (!list.length) return emptyHTML('checkc', f === 'over' ? 'Tidak ada yang terlambat' : 'Semua beres!', f === 'over' ? 'Tidak ada tugas yang melewati batas waktu.' : 'Tidak ada tenggat dalam rentang waktu ini.');
+  if (!list.length) return emptyHTML('checkc', f === 'over' ? 'Tidak ada yang terlambat' : 'Semua beres', f === 'over' ? 'Tidak ada tugas yang melewati batas waktu.' : 'Tidak ada tenggat dalam rentang waktu ini.');
   let out = '', last = '';
   list.forEach(t => {
     const k = t.overdue ? 'over' : dayKey(t.due);
@@ -1997,7 +1992,7 @@ function gradeReportHTML(g, withHead) {
   return `<section class="card glass">
     <div class="card-h">${withHead ? `<div class="row" style="cursor:pointer" data-go="/course/${g.course.id}"><span class="cover" style="width:44px;height:44px;border-radius:12px;overflow:hidden;position:relative;display:block">${coverSVG(g.course.id, g.course.cover)}</span><div><h3 style="font-size:16.5px">${esc(g.course.fullname)}</h3><div class="faint" style="font-size:12.5px">${t.graded} dari ${t.items} item sudah dinilai</div></div></div>` : `<h3>${ic('award')} Laporan nilai</h3>`}
     ${ringBox(t.pct || 0, 58, t.pct === null ? '–' : Math.round(t.pct) + '', t.pct === null ? 'var(--text-3)' : t.pct >= 75 ? 'var(--green)' : t.pct >= 55 ? 'var(--orange)' : 'var(--red)', 16)}</div>
-    ${g.items.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Item penilaian</th><th class="num">Nilai</th><th class="num">Rentang</th><th class="num">Persentase</th></tr></thead><tbody>${g.items.map(it => { const p = it.grade === null ? null : it.grade / it.max_grade * 100; return `<tr class="click" data-go="/mod/${it.id}"><td><div class="row" style="gap:10px"><span class="aicon sm" data-p="${tOf(it).p}">${ic(tOf(it).icon)}</span><div style="min-width:0"><b style="font-size:14px">${esc(it.title)}</b>${it.feedback ? `<div class="faint ellipsis" style="font-size:12.5px;max-width:360px">💬 ${esc(plain(it.feedback))}</div>` : ''}</div></div></td><td class="num"><span class="gcell ${gClass(p)}">${it.grade === null ? '–' : fNum(it.grade)}</span></td><td class="num faint">0–${fNum(it.max_grade)}</td><td class="num">${p === null ? '–' : fNum(p) + '%'}</td></tr>`; }).join('')}<tr><td><b>Total mapel</b></td><td class="num"><b>${t.graded ? fNum(t.got) : '–'}</b></td><td class="num faint">${t.graded ? '0–' + fNum(t.max) : '–'}</td><td class="num"><b>${t.pct === null ? '–' : fNum(t.pct) + '%'}</b></td></tr></tbody></table></div>` : emptyHTML('chart', 'Belum ada item penilaian', '')}
+    ${g.items.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Item penilaian</th><th class="num">Nilai</th><th class="num">Rentang</th><th class="num">Persentase</th></tr></thead><tbody>${g.items.map(it => { const p = it.grade === null ? null : it.grade / it.max_grade * 100; return `<tr class="click" data-go="/mod/${it.id}"><td><div class="row" style="gap:10px"><span class="aicon sm" data-p="${tOf(it).p}">${ic(tOf(it).icon)}</span><div style="min-width:0"><b style="font-size:14px">${esc(it.title)}</b>${it.feedback ? `<div class="faint ellipsis" style="font-size:12.5px;max-width:360px">${ic('forum', 'xs')} ${esc(plain(it.feedback))}</div>` : ''}</div></div></td><td class="num"><span class="gcell ${gClass(p)}">${it.grade === null ? '–' : fNum(it.grade)}</span></td><td class="num faint">0–${fNum(it.max_grade)}</td><td class="num">${p === null ? '–' : fNum(p) + '%'}</td></tr>`; }).join('')}<tr><td><b>Total mapel</b></td><td class="num"><b>${t.graded ? fNum(t.got) : '–'}</b></td><td class="num faint">${t.graded ? '0–' + fNum(t.max) : '–'}</td><td class="num"><b>${t.pct === null ? '–' : fNum(t.pct) + '%'}</b></td></tr></tbody></table></div>` : emptyHTML('chart', 'Belum ada item penilaian', '')}
   </section>`;
 }
 
@@ -2160,7 +2155,7 @@ function openSubmitForm() {
       if (files.length) payload.files = await uploadFiles(files, 'assign');
       await mutate('submitAssign', payload);
       forgetUploads(files);
-      toast('Kiriman berhasil disimpan 🎉');
+      toast('Kiriman tersimpan');
       await reloadModule();
     }
   });
@@ -2210,7 +2205,7 @@ function openGrader(uid) {
     $('#grBody', sh.el).innerHTML = `<div class="row" style="margin-bottom:16px">${av(r.user, 'lg')}<div class="grow" style="min-width:0"><b style="font-size:18px">${esc(r.user.name)}</b><div class="faint">${esc(r.user.kelas || '')} · Siswa ${idx + 1} dari ${rows.length}</div></div></div>
       <div class="grid g2" style="align-items:start">
         <div><div class="lbl">Kiriman</div>${sent ? `<div class="faint" style="font-size:13px;margin:0 4px 8px">Dikirim ${fDT(s.submitted_at)}${m.due_date && s.submitted_at > m.due_date ? ' · <span style="color:var(--red-t)">terlambat ' + dur(s.submitted_at - m.due_date) + '</span>' : ''}</div>${s.text ? `<div class="card glass flat rich" style="padding:16px;margin-bottom:10px;max-height:46vh;overflow:auto">${sanitize(s.text)}</div>` : ''}${s.files && s.files.length ? `<div class="files">${s.files.map(fileLinkRow).join('')}</div>` : ''}` : emptyHTML('inbox', 'Belum ada kiriman', 'Anda tetap dapat memberi nilai.')}</div>
-        <div class="form"><div class="field"><label class="lbl">Nilai (0–${fNum(m.max_grade)})</label><div class="row"><input class="input" id="grGrade" type="number" min="0" max="${m.max_grade}" step="0.01" value="${s && s.grade !== null ? s.grade : ''}" style="font-size:22px;font-weight:800;max-width:160px"><span class="faint" style="font-size:16px">/ ${fNum(m.max_grade)}</span></div></div>
+        <div class="form"><div class="field"><label class="lbl">Nilai (0–${fNum(m.max_grade)})</label><div class="row"><input class="input" id="grGrade" type="number" min="0" max="${m.max_grade}" step="0.01" value="${s && s.grade !== null ? s.grade : ''}" style="font-size:22px;font-weight:600;max-width:160px"><span class="faint" style="font-size:16px">/ ${fNum(m.max_grade)}</span></div></div>
           <div class="field"><label class="lbl">Komentar umpan balik</label>${editor('fb', s ? s.feedback : '', { h: 150, ph: 'Tulis umpan balik untuk siswa…' })}</div>
           ${s && s.graded_at ? `<div class="hint">Terakhir dinilai ${fDT(s.graded_at)}${s.graded_by ? ' oleh ' + esc(s.graded_by) : ''}</div>` : ''}</div>
       </div>`;
@@ -2386,7 +2381,7 @@ function openQuestionForm(q) {
   }
   function draw(focusLast) {
     if (st.type === 'mc' || st.type === 'multi') {
-      box.innerHTML = `<div class="lbl">Opsi jawaban <span class="faint" style="font-weight:500">— ketuk lingkaran untuk menandai jawaban benar</span></div><div class="opt-stack">${st.options.map((o, k) => { const ok = st.type === 'mc' ? st.answer === k : st.answer.indexOf(k) >= 0; return `<div class="row"><button type="button" class="ck ${st.type === 'multi' ? 'sq' : ''} ${ok ? 'on' : ''}" data-mark="${k}" aria-label="Tandai benar" style="background:${ok ? '' : 'none'};cursor:pointer">${ic('check')}</button><span class="faint" style="font-weight:800;width:16px">${LETTERS[k]}</span><input class="input" data-opt="${k}" value="${esc(o)}" placeholder="Opsi ${LETTERS[k]}"><button type="button" class="btn btn-icon btn-sm" data-delopt="${k}" aria-label="Hapus opsi" ${st.options.length <= 2 ? 'disabled' : ''}>${ic('x', 'sm')}</button></div>`; }).join('')}</div>${st.options.length < 10 ? `<button type="button" class="btn btn-plain btn-sm" data-addopt style="margin-top:8px">${ic('plus', 'sm')} Tambah opsi</button>` : ''}`;
+      box.innerHTML = `<div class="lbl">Opsi jawaban <span class="faint" style="font-weight:500">— ketuk lingkaran untuk menandai jawaban benar</span></div><div class="opt-stack">${st.options.map((o, k) => { const ok = st.type === 'mc' ? st.answer === k : st.answer.indexOf(k) >= 0; return `<div class="row"><button type="button" class="ck ${st.type === 'multi' ? 'sq' : ''} ${ok ? 'on' : ''}" data-mark="${k}" aria-label="Tandai benar" style="background:${ok ? '' : 'none'};cursor:pointer">${ic('check')}</button><span class="faint" style="font-weight:600;width:16px">${LETTERS[k]}</span><input class="input" data-opt="${k}" value="${esc(o)}" placeholder="Opsi ${LETTERS[k]}"><button type="button" class="btn btn-icon btn-sm" data-delopt="${k}" aria-label="Hapus opsi" ${st.options.length <= 2 ? 'disabled' : ''}>${ic('x', 'sm')}</button></div>`; }).join('')}</div>${st.options.length < 10 ? `<button type="button" class="btn btn-plain btn-sm" data-addopt style="margin-top:8px">${ic('plus', 'sm')} Tambah opsi</button>` : ''}`;
       if (focusLast) { const ins = $$('[data-opt]', box); ins[ins.length - 1].focus(); }
     } else if (st.type === 'tf') {
       box.innerHTML = `<div class="lbl">Kunci jawaban</div><div class="seg lg"><button type="button" class="${st.answer === true ? 'on' : ''}" data-tf="1">Benar</button><button type="button" class="${st.answer === false ? 'on' : ''}" data-tf="0">Salah</button></div>`;
@@ -3234,7 +3229,7 @@ async function pageReview(id) {
   if (!d.showAnswers) d.items.forEach(it => { delete it.correct; delete it.fraction; delete it.score; });   // server lama masih mengirim tanda benar/salah
   RV_WHO = d.role === 'teacher' && d.user && S.user && d.user.id !== S.user.id ? 'Jawaban siswa' : 'Jawaban Anda';
   const color = pct >= 75 ? 'var(--green)' : pct >= 55 ? 'var(--orange)' : 'var(--red)';
-  const msg = pct >= 90 ? 'Luar biasa! 🏆' : pct >= 75 ? 'Kerja bagus! 🎉' : pct >= 55 ? 'Cukup baik, terus berlatih 💪' : 'Jangan menyerah, pelajari lagi ya 📚';
+  const msg = pct >= 90 ? 'Luar biasa' : pct >= 75 ? 'Kerja bagus' : pct >= 55 ? 'Cukup baik, terus berlatih' : 'Jangan menyerah, pelajari lagi materinya';
   const conf = fresh && pct >= 75 ? `<div class="confetti">${Array.from({ length: 46 }, (_, i) => `<i style="left:${(i * 2.2 + Math.random() * 3).toFixed(1)}%;background:${['#ff3b30', '#ff9500', '#ffcc00', '#34c759', '#007aff', '#af52de', '#ff2d55'][i % 7]};--dx:${(Math.random() * 120 - 60) | 0}px;--rot:${(Math.random() * 720 - 360) | 0}deg;animation-delay:${(Math.random() * .5).toFixed(2)}s"></i>`).join('')}</div>` : '';
   setView(`<div class="crumbs"><a data-go="/course/${q.course_id}">Mapel</a>${ic('right')}<a data-go="/mod/${q.id}">${esc(q.title)}</a>${ic('right')}<span>Tinjauan</span></div>
     <div class="split"><div class="stack stg">
@@ -3302,7 +3297,7 @@ function reviewItemHTML(it, k, show) {
 /* ---------------------------------------------------------------- forum */
 function forumHTML(d) {
   return `<section class="card glass"><div class="card-h"><h3>${ic('forum')} Topik diskusi <span class="faint" style="font-weight:600">${d.discussions.length}</span></h3>${d.canStart ? `<button class="btn btn-primary btn-sm" data-act="discNew">${ic('plus', 'sm')} Topik baru</button>` : ''}</div>
-    <div class="list">${d.discussions.map(x => `<div class="li" data-go="/discussion/${x.id}">${av(x.author)}<div class="grow" style="min-width:0"><div class="lt ellipsis">${esc(x.subject)}</div><div class="ls ellipsis">${esc(x.author.name)} · ${esc(x.excerpt)}</div><div class="ls faint" style="font-size:12px;margin-top:2px">Terakhir: ${esc(x.last_by)} · ${rel(x.last_at)}</div></div><span class="chip ${x.replies ? 'blue' : ''}">${ic('reply')} ${x.replies}</span></div>`).join('') || emptyHTML('forum', 'Belum ada diskusi', d.canStart ? 'Mulai topik diskusi pertama!' : '')}</div></section>`;
+    <div class="list">${d.discussions.map(x => `<div class="li" data-go="/discussion/${x.id}">${av(x.author)}<div class="grow" style="min-width:0"><div class="lt ellipsis">${esc(x.subject)}</div><div class="ls ellipsis">${esc(x.author.name)} · ${esc(x.excerpt)}</div><div class="ls faint" style="font-size:12px;margin-top:2px">Terakhir: ${esc(x.last_by)} · ${rel(x.last_at)}</div></div><span class="chip ${x.replies ? 'blue' : ''}">${ic('reply')} ${x.replies}</span></div>`).join('') || emptyHTML('forum', 'Belum ada diskusi', d.canStart ? 'Mulai topik diskusi pertama' : '')}</div></section>`;
 }
 function openDiscussionForm() {
   sheet({
@@ -3820,7 +3815,7 @@ const A = {
     const k = $('#enrolKey');
     if (!k.value.trim()) { shakeIt(k); k.focus(); return; }
     await withBusy(b, () => mutate('enrolSelf', { id: b.dataset.id, key: k.value.trim() }));
-    toast('Berhasil bergabung. Selamat belajar! 🎉');
+    toast('Berhasil bergabung ke mapel');
     await refreshBoot();
     route();
   },
